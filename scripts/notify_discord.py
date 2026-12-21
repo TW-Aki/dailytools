@@ -221,12 +221,38 @@ def send(text: str, webhook_url: str | None = None, dry_run: bool = False) -> bo
     return ok
 
 
+def trigger_gh_workflow_relay(text: str, workflow: str = "discord_relay.yml") -> bool:
+    """透過已授權的 gh CLI 直接觸發 GitHub Actions workflow_dispatch 推播（免 git push、不留 commit）。"""
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return False
+    proc = subprocess.run(
+        [gh_bin, "workflow", "run", workflow, "-f", f"test_message={text}"],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode == 0:
+        print(f"已透過 GitHub Actions（gh workflow run {workflow}）成功排隊推播至 Discord。")
+        return True
+    err = proc.stderr.strip()
+    if err:
+        print(f"gh workflow run 備援失敗：{err}", file=sys.stderr)
+    return False
+
+
 def queue_github_relay(text: str, source_label: str = "cli", push: bool = True) -> bool:
-    """將訊息寫入 outbox/ 並 push 到 GitHub，交由 GitHub Actions 代推 Discord。"""
+    """優先以 gh workflow run 觸發 GitHub Actions 代推 Discord；若無 gh 則退回 outbox/ git push。"""
     cleaned = text.strip()
     if not cleaned:
         print("略過中繼：訊息內容為空。", file=sys.stderr)
         return False
+
+    if push and trigger_gh_workflow_relay(cleaned):
+        return True
 
     OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
     OUTBOX_MSG_FILE.write_text(cleaned + "\n", encoding="utf-8")
