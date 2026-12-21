@@ -19,6 +19,8 @@ Webhook URL 讀取順序：
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -92,6 +94,42 @@ def split_message(text: str, limit: int = MAX_LEN) -> list[str]:
     return chunks
 
 
+def post_chunk_curl(webhook_url: str, payload_bytes: bytes) -> int:
+    """使用系統 curl 送出，完整相容雲端沙盒的 HTTPS_PROXY / ALL_PROXY 遠端 DNS 解析。"""
+    curl_bin = shutil.which("curl")
+    if not curl_bin:
+        raise RuntimeError("系統未安裝 curl")
+    proc = subprocess.run(
+        [
+            curl_bin,
+            "-sS",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            "User-Agent: Antigravity-Daily-Assistant/2.0",
+            "--max-time",
+            "20",
+            "--data-binary",
+            "@-",
+            "-w",
+            "\n%{http_code}",
+            webhook_url,
+        ],
+        input=payload_bytes,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err_msg = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"curl exit {proc.returncode}: {err_msg}")
+    out_lines = proc.stdout.decode("utf-8", errors="replace").strip().splitlines()
+    if not out_lines or not out_lines[-1].isdigit():
+        raise RuntimeError("curl 未回傳有效的 HTTP 狀態碼")
+    return int(out_lines[-1])
+
+
 def post_chunk(webhook_url: str, content: str) -> int:
     payload = json.dumps({"content": content}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -103,8 +141,19 @@ def post_chunk(webhook_url: str, content: str) -> int:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.status
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status
+    except urllib.error.HTTPError:
+        raise
+    except Exception as urllib_err:
+        # 雲端容器若透過代理或特殊 DNS 環境導致 urllib 失敗，自動嘗試 curl 備援
+        if shutil.which("curl"):
+            try:
+                return post_chunk_curl(webhook_url, payload)
+            except Exception as curl_err:
+                raise RuntimeError(f"{urllib_err}；curl 備援亦失敗：{curl_err}") from urllib_err
+        raise
 
 
 def send(text: str, webhook_url: str | None = None, dry_run: bool = False) -> bool:

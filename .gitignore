@@ -23,6 +23,9 @@ __pycache__/
 .venv/
 venv/
 
+# Presentation slides & personal screenshots (keep local, never push to public repo)
+presentation/
+
 # OS / IDE files
 .DS_Store
 Thumbs.db
