@@ -66,7 +66,7 @@ flowchart TD
 │   ├── todos.md                # 代辦事項清單
 │   ├── meds.md                 # A 酸用藥設定與紀錄
 │   ├── aligner.json            # 牙套療程參數設定檔
-│   ├── payroll.json            # 時薪、加班倍率與 2026 勞保部分工時級距設定檔
+│   ├── payroll.json            # 時薪、2026 國定假日雙倍薪、加班倍率與勞保部分工時級距設定檔
 │   └── schedules/              # 打工班表 .ics 檔案目錄
 │       └── Work_Schedule_*.ics
 ├── scripts/                    # 確定性核心程式（純 Python 標準函式庫）

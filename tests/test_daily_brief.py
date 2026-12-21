@@ -139,22 +139,26 @@ class TestDailyBrief(unittest.TestCase):
         self.assertTrue(daily_brief.is_last_day_of_month(datetime.date(2028, 2, 29)))
 
     def test_monthly_payroll_sample_and_overtime(self):
-        # Sample Dec 2026: 4.5 + 4.0 + 5.0 + 4.5 = 18.0 hrs * 196 = 3528
-        # Labor insurance (<= 11,100 part-time tier): round(11100*0.115*0.2)=255 + round(11100*0.01*0.2)=22 = 277
+        # Sample Dec 2026: regular 18.0h (4.5+4.0+5.0+4.5) + holiday 12/25 4.0h (2x)
+        # Gross pay = 18 * 196 + 4 * 196 * 2 = 3528 + 1568 = 5096
+        # Labor insurance (<= 11,100 part-time tier): 255 + 22 = 277
         res = daily_brief.evaluate_monthly_payroll(
             2026,
             12,
             schedules_dir=ROOT_DIR / "data" / "schedules",
             payroll_file=ROOT_DIR / "data" / "payroll.json",
         )
-        self.assertEqual(res["work_days"], 4)
-        self.assertEqual(res["shift_count"], 4)
-        self.assertEqual(res["total_hours"], 18.0)
+        self.assertEqual(res["work_days"], 5)
+        self.assertEqual(res["shift_count"], 5)
+        self.assertEqual(res["total_hours"], 22.0)
+        self.assertEqual(res["regular_hours"], 18.0)
+        self.assertEqual(res["holiday_hours"], 4.0)
         self.assertEqual(res["overtime_hours"], 0.0)
-        self.assertEqual(res["estimated_pay"], 3528)
+        self.assertEqual(res["estimated_pay"], 5096)
         self.assertEqual(res["labor_insurance"]["insured_salary"], 11100)
         self.assertEqual(res["labor_insurance"]["employee_fee"], 277)
-        self.assertEqual(res["net_pay"], 3528 - 277)
+        self.assertEqual(res["net_pay"], 5096 - 277)
+        self.assertIn("行憲紀念日(2x)", res["text"])
 
         # Tier boundary test: 11,564 -> 12,540 tier -> 288 + 25 = 313
         li_12540 = daily_brief.calculate_labor_insurance(11564, daily_brief.load_payroll_config()["labor_insurance"])

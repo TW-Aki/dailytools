@@ -622,6 +622,8 @@ def load_payroll_config(payroll_file: Path = PAYROLL_FILE) -> dict:
         "overtime_tier1_hours": 2.0,
         "overtime_tier1_multiplier": 1.34,
         "overtime_tier2_multiplier": 1.67,
+        "holiday_multiplier": 2.0,
+        "holidays": {},
         "health_insurance_enabled": False,
         "labor_insurance": {
             "enabled": True,
@@ -705,7 +707,7 @@ def evaluate_monthly_payroll(
     schedules_dir: Path = SCHEDULES_DIR,
     payroll_file: Path = PAYROLL_FILE,
 ) -> dict:
-    """結算指定年月的總出勤天數、工時（含加班分級）與預估薪資。"""
+    """結算指定年月的總出勤天數、工時（含國定假日雙倍薪與加班分級）與預估實領薪資。"""
     cfg = load_payroll_config(payroll_file)
     hourly_rate = float(cfg["hourly_rate"])
     currency = cfg["currency"]
@@ -714,11 +716,14 @@ def evaluate_monthly_payroll(
     ot1_cap = float(cfg["overtime_tier1_hours"])
     ot1_mult = float(cfg["overtime_tier1_multiplier"])
     ot2_mult = float(cfg["overtime_tier2_multiplier"])
+    holiday_mult = float(cfg.get("holiday_multiplier", 2.0))
+    holidays = cfg.get("holidays") or {}
 
     shifts = collect_shifts(schedules_dir)
     month_dates = sorted(d for d in shifts if d.year == year and d.month == month)
 
     regular_hours = 0.0
+    holiday_hours = 0.0
     ot1_hours = 0.0
     ot2_hours = 0.0
     shift_count = 0
@@ -737,15 +742,19 @@ def evaluate_monthly_payroll(
             if loc and loc not in locations:
                 locations.append(loc)
 
+        holiday_name = holidays.get(d.isoformat())
         if overtime_enabled and day_hours > reg_cap:
-            r_h = reg_cap
+            base_h = reg_cap
             rem = day_hours - reg_cap
             o1_h = min(rem, ot1_cap)
             o2_h = max(0.0, rem - ot1_cap)
         else:
-            r_h, o1_h, o2_h = day_hours, 0.0, 0.0
+            base_h, o1_h, o2_h = day_hours, 0.0, 0.0
 
-        regular_hours += r_h
+        if holiday_name:
+            holiday_hours += base_h
+        else:
+            regular_hours += base_h
         ot1_hours += o1_h
         ot2_hours += o2_h
         details.append(
@@ -754,36 +763,49 @@ def evaluate_monthly_payroll(
                 "label": fmt_date_cn(d),
                 "ranges": "、".join(time_parts),
                 "hours": round(day_hours, 2),
+                "holiday": holiday_name,
                 "location": "／".join(locations),
             }
         )
 
-    total_hours = round(regular_hours + ot1_hours + ot2_hours, 2)
+    total_hours = round(regular_hours + holiday_hours + ot1_hours + ot2_hours, 2)
     overtime_hours = round(ot1_hours + ot2_hours, 2)
     regular_pay = regular_hours * hourly_rate
+    holiday_pay = holiday_hours * hourly_rate * holiday_mult
     ot1_pay = ot1_hours * hourly_rate * ot1_mult
     ot2_pay = ot2_hours * hourly_rate * ot2_mult
-    estimated_pay = _round_half_up(regular_pay + ot1_pay + ot2_pay)
+    estimated_pay = _round_half_up(regular_pay + holiday_pay + ot1_pay + ot2_pay)
 
     labor_ins = calculate_labor_insurance(estimated_pay, cfg["labor_insurance"])
     net_pay = max(0, estimated_pay - labor_ins["employee_fee"])
+
+    hour_breakdown: list[str] = []
+    if holiday_hours > 0 or overtime_hours > 0:
+        hour_breakdown.append(f"一般 {regular_hours:g}h")
+        if holiday_hours > 0:
+            hour_breakdown.append(f"國定假日 {holiday_hours:g}h（{holiday_mult:g}x）")
+        if overtime_hours > 0:
+            hour_breakdown.append(f"加班 {overtime_hours:g}h")
+    hour_suffix = f"（{' ＋ '.join(hour_breakdown)}）" if hour_breakdown else ""
 
     lines: list[str] = [
         f"=== 💰 {year} 年 {month:02d} 月 工時與預估薪資結算 ===",
         "",
         "📊 本月統計",
         f"  出勤天數：{len(month_dates)} 天（共 {shift_count} 班）",
-        f"  總計工時：{total_hours:g} 小時"
-        + (f"（一般 {regular_hours:g}h ＋ 加班 {overtime_hours:g}h）" if overtime_hours > 0 else ""),
+        f"  總計工時：{total_hours:g} 小時{hour_suffix}",
         f"  時薪設定：{currency}{hourly_rate:g}／小時",
         f"  💵 預估應領（扣保前）：{currency}{estimated_pay:,}",
     ]
 
-    if overtime_hours > 0:
-        lines.append(
-            f"     （一般薪資 {currency}{_round_half_up(regular_pay):,} ＋ "
-            f"加班費 {currency}{_round_half_up(ot1_pay + ot2_pay):,}）"
-        )
+    pay_parts: list[str] = []
+    if holiday_hours > 0 or overtime_hours > 0:
+        pay_parts.append(f"一般 {currency}{_round_half_up(regular_pay):,}")
+        if holiday_hours > 0:
+            pay_parts.append(f"國定假日雙倍 {currency}{_round_half_up(holiday_pay):,}")
+        if overtime_hours > 0:
+            pay_parts.append(f"加班費 {currency}{_round_half_up(ot1_pay + ot2_pay):,}")
+        lines.append(f"     （{' ＋ '.join(pay_parts)}）")
 
     if labor_ins["enabled"] and estimated_pay > 0:
         tier_mode = "固定申報級距" if labor_ins["fixed"] else "部分工時對應級距"
@@ -799,9 +821,10 @@ def evaluate_monthly_payroll(
         lines.append("")
         lines.append("🗓️ 出勤明細")
         for item in details:
+            hol_str = f" 🎌{item['holiday']}({holiday_mult:g}x)" if item["holiday"] else ""
             loc_str = f"（{item['location']}）" if item["location"] else ""
             lines.append(
-                f"  - {item['label']}　{item['ranges']}　{item['hours']:g}h{loc_str}"
+                f"  - {item['label']}　{item['ranges']}　{item['hours']:g}h{hol_str}{loc_str}"
             )
     else:
         lines.append("")
@@ -818,6 +841,7 @@ def evaluate_monthly_payroll(
         "shift_count": shift_count,
         "total_hours": total_hours,
         "regular_hours": round(regular_hours, 2),
+        "holiday_hours": round(holiday_hours, 2),
         "overtime_hours": overtime_hours,
         "hourly_rate": hourly_rate,
         "currency": currency,
