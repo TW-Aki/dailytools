@@ -1,6 +1,6 @@
 # 雲端個人 AI 每日助理（Antigravity Cloud Automations 專題）
 
-將原本只能在本機電腦執行的三個零散 AI 自動化腳本（早報、晚報、Gmail 摘要），重構為**跨平台、零第三方依賴、可於雲端全自動排程執行**的個人 AI 助理系統。即使電腦關機、休眠或未開瀏覽器，仍能於台灣時間每日 **08:00** 與 **17:00** 自動推播整合簡報至 Discord。
+將原本只能在本機電腦執行的三個零散 AI 自動化腳本（早報、晚報、Gmail 摘要），重構為**跨平台、零第三方依賴、可於雲端全自動排程執行**的個人 AI 助理系統，並新增**每月月底工時與預估薪資自動結算**功能。即使電腦關機、休眠或未開瀏覽器，仍能於台灣時間每日 **08:00**、**17:00** 與**每月月底 21:00** 自動推播整合簡報至 Discord。
 
 ---
 
@@ -9,8 +9,8 @@
 | 比較項目 | 原本架構（本機 WorkBuddy） | 優化後架構（Antigravity Cloud Automations） |
 |---|---|---|
 | **執行環境** | 本機 Windows 電腦（關機即停止） | Google Antigravity Web 雲端沙盒（免開電腦） |
-| **排程數量** | 3 個拆分腳本（受工具限制無法合併） | 合併為 2 個整合排程（08:00 晨間總報／17:00 傍晚提醒） |
-| **確定性邏輯** | 吃藥天數交給 LLM 計算、牙套寫死在程式內 | 全部收斂至 `scripts/daily_brief.py` 與 `data/aligner.json`，零算錯風險 |
+| **排程數量** | 3 個拆分腳本（受工具限制無法合併） | 整併為 2 個日常排程（08:00／17:00）＋ 1 個月底薪資結算排程 |
+| **確定性邏輯** | 吃藥天數交給 LLM 計算、牙套寫死在程式內 | 吃藥、牙套、班表、代辦與月底工時薪資全收斂至 `scripts/daily_brief.py` 與設定檔 |
 | **時區安全性** | 依賴本機系統日期 `date.today()` | 強制鎖定 `UTC+8 (Asia/Taipei)`，避免雲端 UTC 容器日期錯位 |
 | **套件相依性** | 需安裝 `icalendar`、寫死本機 Python 路徑 | 純 Python 標準函式庫實作 ICS 解析，雲端容器開箱即用 |
 | **憑證與資安** | 本機明文檔案與私密憑證解密腳本 | `.gitignore` 隔離金鑰，改用雲端 Secrets 與官方 Gmail OAuth 外掛 |
@@ -24,13 +24,14 @@ flowchart TD
     subgraph Cloud["Google Antigravity Web（免開電腦雲端執行）"]
         Cron1["排程 1：08:00 晨間總報\nCRON_TZ=Asia/Taipei 0 8 * * *"]
         Cron2["排程 2：17:00 傍晚提醒\nCRON_TZ=Asia/Taipei 0 17 * * *"]
+        Cron3["排程 3：月底 21:00 薪資結算\nCRON_TZ=Asia/Taipei 0 21 28-31 * *"]
         Agent["Remote AI Agent\n（語意篩選、新聞整理、郵件分類、排版）"]
     end
 
     subgraph Repo["GitHub Private Repo（本專案）"]
-        Script["scripts/daily_brief.py\n（純 Python、鎖定 UTC+8）"]
+        Script["scripts/daily_brief.py\n（純 Python、鎖定 UTC+8、月底閘門）"]
         Notify["scripts/notify_discord.py\n（自動分段與重試）"]
-        Data["data/\ntodos.md · meds.md · aligner.json · schedules/*.ics"]
+        Data["data/\ntodos.md · meds.md · aligner.json · payroll.json · schedules/*.ics"]
     end
 
     subgraph External["外部服務與資料來源"]
@@ -42,6 +43,7 @@ flowchart TD
 
     Cron1 --> Agent
     Cron2 --> Agent
+    Cron3 --> Agent
     Agent --> Script
     Script --> Data
     Agent --> News
@@ -64,14 +66,16 @@ flowchart TD
 │   ├── todos.md                # 代辦事項清單
 │   ├── meds.md                 # A 酸用藥設定與紀錄
 │   ├── aligner.json            # 牙套療程參數設定檔
+│   ├── payroll.json            # 時薪與加班倍率設定檔
 │   └── schedules/              # 打工班表 .ics 檔案目錄
 │       └── Work_Schedule_*.ics
 ├── scripts/                    # 確定性核心程式（純 Python 標準函式庫）
-│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦與日常管理 CLI
+│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦、月底薪資結算與 CLI
 │   └── notify_discord.py       # Discord Webhook 推播（環境變數、分段、重試）
 ├── prompts/                    # Antigravity Cloud Automations 專用 Prompt
 │   ├── morning_brief.md        # 08:00 晨間總報 Prompt
-│   └── evening_reminder.md     # 17:00 傍晚提醒 Prompt
+│   ├── evening_reminder.md     # 17:00 傍晚提醒 Prompt
+│   └── monthly_payroll.md      # 每月月底 21:00 工時與預估薪資結算 Prompt
 └── tests/
     └── test_daily_brief.py     # 單元測試（時區、吃藥、牙套、班表、代辦、分段）
 ```
@@ -100,7 +104,7 @@ git push -u origin main
    - Value：你的 Discord 頻道 Webhook URL
 4. 確認已安裝並登入官方 **Gmail** 外掛（登入個人 Gmail 即可，因為學校信箱已設定自動轉寄）。
 
-### Step 3：建立兩個 Cloud Automations
+### Step 3：建立三個 Cloud Automations
 1. 在該 Remote Project 中切到 **Automations** 分頁（或在對話輸入 `/automation`）。
 2. 建立第一個排程 **`Morning Daily Brief (08:00)`**：
    - 排程：`CRON_TZ=Asia/Taipei 0 8 * * *`（每天 08:00 台灣時間）
@@ -110,6 +114,10 @@ git push -u origin main
    - 排程：`CRON_TZ=Asia/Taipei 0 17 * * *`（每天 17:00 台灣時間）
    - Prompt：複製貼上 [prompts/evening_reminder.md](prompts/evening_reminder.md) 內的 Prompt 區塊
    - 試跑一次確認正常後，切為 **Enabled**。
+4. 建立第三個排程 **`Monthly Payroll Settlement (Month-End 21:00)`**：
+   - 排程：`CRON_TZ=Asia/Taipei 0 21 28-31 * *`（每月 28–31 日 21:00 觸發，透過 `--only-month-end` 精準只在當月最後一天送出，兼容大小月與閏年 2/29）
+   - Prompt：複製貼上 [prompts/monthly_payroll.md](prompts/monthly_payroll.md) 內的 Prompt 區塊
+   - 試跑確認後切為 **Enabled**。
 
 ---
 
@@ -137,6 +145,13 @@ python scripts/daily_brief.py --mode evening
 
 # 模擬特定日期 Demo（例如測試換牙套日、吃藥日、上班日）
 python scripts/daily_brief.py --mode evening --date 2026-11-21
+
+# 預覽月底工時與預估薪資結算（可指定任意月份 Demo）
+python scripts/daily_brief.py payroll --month 2026-12
+
+# 測試月底閘門（非月底自動略過、月底正常產出）
+python scripts/daily_brief.py payroll --only-month-end --date 2026-12-30
+python scripts/daily_brief.py payroll --only-month-end --date 2026-12-31
 
 # 測試 Discord 分段邏輯（不實際推播）
 python scripts/daily_brief.py --mode morning | python scripts/notify_discord.py --dry-run

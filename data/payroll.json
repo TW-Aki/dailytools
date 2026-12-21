@@ -1,0 +1,10 @@
+{
+  "hourly_rate": 196,
+  "currency": "NT$",
+  "overtime_enabled": true,
+  "regular_daily_hours": 8.0,
+  "overtime_tier1_hours": 2.0,
+  "overtime_tier1_multiplier": 1.34,
+  "overtime_tier2_multiplier": 1.67,
+  "notes": "預設採用 2026 台灣基本時薪 NT$196；實際使用時請依個人時薪修改"
+}

@@ -11,6 +11,7 @@ client_secret_*.json
 # Temporary runtime output files
 _daily_msg.txt
 _evening_msg.txt
+_payroll_msg.txt
 email_summary.txt
 _tmp_*
 *.log

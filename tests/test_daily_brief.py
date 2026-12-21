@@ -125,6 +125,66 @@ class TestDailyBrief(unittest.TestCase):
                 "https://discord.com/api/webhooks/DUMMY_ID/DUMMY_TOKEN",
             )
 
+    def test_is_last_day_of_month_across_calendar_cases(self):
+        # 31-day month
+        self.assertFalse(daily_brief.is_last_day_of_month(datetime.date(2026, 12, 30)))
+        self.assertTrue(daily_brief.is_last_day_of_month(datetime.date(2026, 12, 31)))
+        # 30-day month
+        self.assertFalse(daily_brief.is_last_day_of_month(datetime.date(2026, 4, 29)))
+        self.assertTrue(daily_brief.is_last_day_of_month(datetime.date(2026, 4, 30)))
+        # Non-leap Feb
+        self.assertTrue(daily_brief.is_last_day_of_month(datetime.date(2026, 2, 28)))
+        # Leap Feb (2028)
+        self.assertFalse(daily_brief.is_last_day_of_month(datetime.date(2028, 2, 28)))
+        self.assertTrue(daily_brief.is_last_day_of_month(datetime.date(2028, 2, 29)))
+
+    def test_monthly_payroll_sample_and_overtime(self):
+        # Sample Dec 2026: 4.5 + 4.0 + 5.0 + 4.5 = 18.0 hrs * 196 = 3528
+        res = daily_brief.evaluate_monthly_payroll(
+            2026,
+            12,
+            schedules_dir=ROOT_DIR / "data" / "schedules",
+            payroll_file=ROOT_DIR / "data" / "payroll.json",
+        )
+        self.assertEqual(res["work_days"], 4)
+        self.assertEqual(res["shift_count"], 4)
+        self.assertEqual(res["total_hours"], 18.0)
+        self.assertEqual(res["overtime_hours"], 0.0)
+        self.assertEqual(res["estimated_pay"], 3528)
+
+        # Overtime test: 11-hour single day @ NT$200/hr -> 8*200 + 2*200*1.34 + 1*200*1.67 = 2470
+        with tempfile.TemporaryDirectory() as tmp:
+            sched_dir = Path(tmp) / "schedules"
+            sched_dir.mkdir()
+            (sched_dir / "Work_Schedule_ot.ics").write_text(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\n"
+                "DTSTART:20261110T090000\nDTEND:20261110T200000\n"
+                "LOCATION:測試門市\nEND:VEVENT\nEND:VCALENDAR\n",
+                encoding="utf-8",
+            )
+            pay_cfg = Path(tmp) / "payroll.json"
+            pay_cfg.write_text(
+                json.dumps(
+                    {
+                        "hourly_rate": 200,
+                        "currency": "NT$",
+                        "overtime_enabled": True,
+                        "regular_daily_hours": 8.0,
+                        "overtime_tier1_hours": 2.0,
+                        "overtime_tier1_multiplier": 1.34,
+                        "overtime_tier2_multiplier": 1.67,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ot_res = daily_brief.evaluate_monthly_payroll(
+                2026, 11, schedules_dir=sched_dir, payroll_file=pay_cfg
+            )
+            self.assertEqual(ot_res["total_hours"], 11.0)
+            self.assertEqual(ot_res["regular_hours"], 8.0)
+            self.assertEqual(ot_res["overtime_hours"], 3.0)
+            self.assertEqual(ot_res["estimated_pay"], 2470)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,17 +3,21 @@
 """
 雲端個人每日助理核心腳本（零第三方依賴、鎖定台灣時區 UTC+8）
 
-整合四項確定性模組：
+整合五項確定性模組：
   1. 用藥判斷（data/meds.md）
   2. 打工班表（data/schedules/Work_Schedule_*.ics）
   3. 牙套進度（data/aligner.json）
   4. 代辦事項（data/todos.md）
+  5. 月底工時與預估薪資結算（data/payroll.json + Work_Schedule_*.ics）
 
 常用指令：
   python scripts/daily_brief.py --mode morning             # 08:00 晨間總報區塊
   python scripts/daily_brief.py --mode evening             # 17:00 傍晚提醒區塊（吃藥置頂、3天內急迫代辦）
   python scripts/daily_brief.py --mode morning --date 2026-12-22
   python scripts/daily_brief.py --mode morning --json      # 以 JSON 格式輸出（供測試或擴充）
+  python scripts/daily_brief.py payroll                    # 結算本月工時與預估薪資
+  python scripts/daily_brief.py payroll --month 2026-12    # 結算指定月份（Demo 測試用）
+  python scripts/daily_brief.py payroll --only-month-end   # 僅於當月最後一天輸出（供 28-31 日排程使用）
   python scripts/daily_brief.py list                       # 列出全部代辦事項
   python scripts/daily_brief.py add "交期末報告" 2026-12-28 # 新增代辦事項
   python scripts/daily_brief.py done 12                    # 標記第 12 項代辦完成
@@ -39,6 +43,7 @@ SCHEDULES_DIR = DATA_DIR / "schedules"
 TODO_FILE = DATA_DIR / "todos.md"
 MEDS_FILE = DATA_DIR / "meds.md"
 ALIGNER_FILE = DATA_DIR / "aligner.json"
+PAYROLL_FILE = DATA_DIR / "payroll.json"
 
 DEFAULT_MORNING_ALERT_DAYS = 14
 DEFAULT_EVENING_ALERT_DAYS = 3
@@ -588,6 +593,159 @@ def mark_todo_done(index: int, todo_file: Path = TODO_FILE) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 5. 月底工時與預估薪資結算（data/payroll.json + Work_Schedule_*.ics）
+# ---------------------------------------------------------------------------
+def is_last_day_of_month(d: datetime.date) -> bool:
+    """判斷指定日期是否為當月最後一天（精準支援大小月與閏年 2/29）。"""
+    return (d + datetime.timedelta(days=1)).month != d.month
+
+
+def load_payroll_config(payroll_file: Path = PAYROLL_FILE) -> dict:
+    default_cfg = {
+        "hourly_rate": 196,
+        "currency": "NT$",
+        "overtime_enabled": True,
+        "regular_daily_hours": 8.0,
+        "overtime_tier1_hours": 2.0,
+        "overtime_tier1_multiplier": 1.34,
+        "overtime_tier2_multiplier": 1.67,
+        "notes": "",
+    }
+    if not payroll_file.exists():
+        return default_cfg
+    loaded = json.loads(payroll_file.read_text(encoding="utf-8"))
+    default_cfg.update(loaded)
+    return default_cfg
+
+
+def parse_year_month(month_str: str | None, fallback_date: datetime.date) -> tuple[int, int]:
+    if not month_str:
+        return fallback_date.year, fallback_date.month
+    m = re.match(r"^(\d{4})[-/](\d{1,2})$", month_str.strip())
+    if not m:
+        raise ValueError(f"月份格式錯誤：{month_str}（請使用 YYYY-MM，例如 2026-12）")
+    y, mo = int(m.group(1)), int(m.group(2))
+    if not (1 <= mo <= 12):
+        raise ValueError(f"月份超出範圍：{mo}")
+    return y, mo
+
+
+def evaluate_monthly_payroll(
+    year: int,
+    month: int,
+    schedules_dir: Path = SCHEDULES_DIR,
+    payroll_file: Path = PAYROLL_FILE,
+) -> dict:
+    """結算指定年月的總出勤天數、工時（含加班分級）與預估薪資。"""
+    cfg = load_payroll_config(payroll_file)
+    hourly_rate = float(cfg["hourly_rate"])
+    currency = cfg["currency"]
+    overtime_enabled = bool(cfg["overtime_enabled"])
+    reg_cap = float(cfg["regular_daily_hours"])
+    ot1_cap = float(cfg["overtime_tier1_hours"])
+    ot1_mult = float(cfg["overtime_tier1_multiplier"])
+    ot2_mult = float(cfg["overtime_tier2_multiplier"])
+
+    shifts = collect_shifts(schedules_dir)
+    month_dates = sorted(d for d in shifts if d.year == year and d.month == month)
+
+    regular_hours = 0.0
+    ot1_hours = 0.0
+    ot2_hours = 0.0
+    shift_count = 0
+    details: list[dict] = []
+
+    for d in month_dates:
+        day_shifts = shifts[d]
+        day_hours = 0.0
+        time_parts: list[str] = []
+        locations: list[str] = []
+        for s, e, loc in day_shifts:
+            dur = max(0.0, (e - s).total_seconds() / 3600.0)
+            day_hours += dur
+            shift_count += 1
+            time_parts.append(f'{s.strftime("%H:%M")}-{e.strftime("%H:%M")}')
+            if loc and loc not in locations:
+                locations.append(loc)
+
+        if overtime_enabled and day_hours > reg_cap:
+            r_h = reg_cap
+            rem = day_hours - reg_cap
+            o1_h = min(rem, ot1_cap)
+            o2_h = max(0.0, rem - ot1_cap)
+        else:
+            r_h, o1_h, o2_h = day_hours, 0.0, 0.0
+
+        regular_hours += r_h
+        ot1_hours += o1_h
+        ot2_hours += o2_h
+        details.append(
+            {
+                "date": d.isoformat(),
+                "label": fmt_date_cn(d),
+                "ranges": "、".join(time_parts),
+                "hours": round(day_hours, 2),
+                "location": "／".join(locations),
+            }
+        )
+
+    total_hours = round(regular_hours + ot1_hours + ot2_hours, 2)
+    overtime_hours = round(ot1_hours + ot2_hours, 2)
+    regular_pay = regular_hours * hourly_rate
+    ot1_pay = ot1_hours * hourly_rate * ot1_mult
+    ot2_pay = ot2_hours * hourly_rate * ot2_mult
+    estimated_pay = int(round(regular_pay + ot1_pay + ot2_pay))
+
+    lines: list[str] = [
+        f"=== 💰 {year} 年 {month:02d} 月 工時與預估薪資結算 ===",
+        "",
+        "📊 本月統計",
+        f"  出勤天數：{len(month_dates)} 天（共 {shift_count} 班）",
+        f"  總計工時：{total_hours:g} 小時"
+        + (f"（一般 {regular_hours:g}h ＋ 加班 {overtime_hours:g}h）" if overtime_hours > 0 else ""),
+        f"  時薪設定：{currency}{hourly_rate:g}／小時",
+        f"  💵 預估薪資：{currency}{estimated_pay:,}",
+    ]
+
+    if overtime_hours > 0:
+        lines.append(
+            f"     （一般薪資 {currency}{round(regular_pay):,} ＋ "
+            f"加班費 {currency}{round(ot1_pay + ot2_pay):,}）"
+        )
+
+    if details:
+        lines.append("")
+        lines.append("🗓️ 出勤明細")
+        for item in details:
+            loc_str = f"（{item['location']}）" if item["location"] else ""
+            lines.append(
+                f"  - {item['label']}　{item['ranges']}　{item['hours']:g}h{loc_str}"
+            )
+    else:
+        lines.append("")
+        lines.append("🗓️ 出勤明細")
+        lines.append("  （本月尚無班表紀錄，請確認 data/schedules/ 是否已匯入本月 .ics）")
+
+    lines.append("")
+    lines.append("※ 預估薪資僅供參考，實際金額以雇主薪資單與勞健保扣繳為準。")
+
+    return {
+        "year": year,
+        "month": month,
+        "work_days": len(month_dates),
+        "shift_count": shift_count,
+        "total_hours": total_hours,
+        "regular_hours": round(regular_hours, 2),
+        "overtime_hours": overtime_hours,
+        "hourly_rate": hourly_rate,
+        "currency": currency,
+        "estimated_pay": estimated_pay,
+        "details": details,
+        "text": "\n".join(lines),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 輸出組合
 # ---------------------------------------------------------------------------
 def build_report(
@@ -673,6 +831,16 @@ def main(argv: list[str] | None = None) -> int:
     p_med = sub.add_parser("med-taken", help="回報已吃 A 酸並更新基準日")
     p_med.add_argument("--date", dest="med_date", help="吃藥日期（YYYY-MM-DD），預設台灣今日")
 
+    p_pay = sub.add_parser("payroll", help="結算指定月份工時與預估薪資")
+    p_pay.add_argument("--month", help="指定結算月份（YYYY-MM），預設台灣本月")
+    p_pay.add_argument("--date", dest="pay_date", help="模擬執行日期（YYYY-MM-DD），預設台灣今日")
+    p_pay.add_argument(
+        "--only-month-end",
+        action="store_true",
+        help="僅在當月最後一天執行；非月底時輸出 NOT_MONTH_END 並正常結束（供月底排程防呆）",
+    )
+    p_pay.add_argument("--json", dest="pay_json", action="store_true", help="改以 JSON 格式輸出")
+
     args = parser.parse_args(argv)
     day = parse_date_arg(args.date)
 
@@ -698,6 +866,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "med-taken":
         target = parse_date_arg(args.med_date)
         print(record_med_taken(target))
+        return 0
+
+    if args.command == "payroll":
+        pay_day = parse_date_arg(args.pay_date) if args.pay_date else day
+        if args.only_month_end and not is_last_day_of_month(pay_day):
+            payload = {
+                "skipped": True,
+                "reason": "NOT_MONTH_END",
+                "date": pay_day.isoformat(),
+                "message": f"NOT_MONTH_END: {pay_day.isoformat()} 非本月最後一天，略過結算與推播。",
+            }
+            if args.pay_json or args.json:
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(payload["message"])
+            return 0
+
+        year, month = parse_year_month(args.month, pay_day)
+        result = evaluate_monthly_payroll(year, month)
+        if args.pay_json or args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(result["text"])
         return 0
 
     report = build_report(mode=args.mode, today=day, alert_days=args.days)
