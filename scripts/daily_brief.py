@@ -26,6 +26,7 @@
 
 import argparse
 import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import glob
 import json
 import os
@@ -600,6 +601,18 @@ def is_last_day_of_month(d: datetime.date) -> bool:
     return (d + datetime.timedelta(days=1)).month != d.month
 
 
+DEFAULT_PART_TIME_TIERS = [
+    11100, 12540, 13500, 15840, 16500, 17280, 17880, 19047,
+    20008, 21009, 22000, 23100, 24000, 25250, 26400, 27600,
+    28590, 29500, 30300, 31800, 33300, 34800, 36300, 38200,
+    40100, 42000, 43900, 45800,
+]
+
+
+def _round_half_up(val: float) -> int:
+    return int(Decimal(str(val)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def load_payroll_config(payroll_file: Path = PAYROLL_FILE) -> dict:
     default_cfg = {
         "hourly_rate": 196,
@@ -609,13 +622,69 @@ def load_payroll_config(payroll_file: Path = PAYROLL_FILE) -> dict:
         "overtime_tier1_hours": 2.0,
         "overtime_tier1_multiplier": 1.34,
         "overtime_tier2_multiplier": 1.67,
+        "health_insurance_enabled": False,
+        "labor_insurance": {
+            "enabled": True,
+            "ordinary_rate": 0.115,
+            "employment_rate": 0.01,
+            "employee_share": 0.2,
+            "fixed_insured_salary": None,
+            "part_time_tiers": DEFAULT_PART_TIME_TIERS,
+        },
         "notes": "",
     }
     if not payroll_file.exists():
         return default_cfg
     loaded = json.loads(payroll_file.read_text(encoding="utf-8"))
+    li_default = dict(default_cfg["labor_insurance"])
+    if isinstance(loaded.get("labor_insurance"), dict):
+        li_default.update(loaded["labor_insurance"])
     default_cfg.update(loaded)
+    default_cfg["labor_insurance"] = li_default
     return default_cfg
+
+
+def calculate_labor_insurance(gross_pay: int, li_cfg: dict) -> dict:
+    """依 2026 台灣勞保局部分工時級距與費率試算員工自付額（普通事故＋就業保險分別四捨五入）。"""
+    if not li_cfg.get("enabled", True) or gross_pay <= 0:
+        return {
+            "enabled": bool(li_cfg.get("enabled", True)),
+            "insured_salary": 0,
+            "ordinary_fee": 0,
+            "employment_fee": 0,
+            "employee_fee": 0,
+            "fixed": False,
+        }
+
+    fixed = li_cfg.get("fixed_insured_salary")
+    if fixed is not None:
+        insured = int(fixed)
+        is_fixed = True
+    else:
+        tiers = sorted(int(t) for t in (li_cfg.get("part_time_tiers") or DEFAULT_PART_TIME_TIERS))
+        insured = tiers[-1]
+        for t in tiers:
+            if gross_pay <= t:
+                insured = t
+                break
+        is_fixed = False
+
+    ord_rate = float(li_cfg.get("ordinary_rate", 0.115))
+    emp_rate = float(li_cfg.get("employment_rate", 0.01))
+    share = float(li_cfg.get("employee_share", 0.2))
+
+    ordinary_fee = _round_half_up(insured * ord_rate * share)
+    employment_fee = _round_half_up(insured * emp_rate * share)
+    total_fee = ordinary_fee + employment_fee
+
+    return {
+        "enabled": True,
+        "insured_salary": insured,
+        "ordinary_fee": ordinary_fee,
+        "employment_fee": employment_fee,
+        "employee_fee": total_fee,
+        "fixed": is_fixed,
+    }
 
 
 def parse_year_month(month_str: str | None, fallback_date: datetime.date) -> tuple[int, int]:
@@ -694,7 +763,10 @@ def evaluate_monthly_payroll(
     regular_pay = regular_hours * hourly_rate
     ot1_pay = ot1_hours * hourly_rate * ot1_mult
     ot2_pay = ot2_hours * hourly_rate * ot2_mult
-    estimated_pay = int(round(regular_pay + ot1_pay + ot2_pay))
+    estimated_pay = _round_half_up(regular_pay + ot1_pay + ot2_pay)
+
+    labor_ins = calculate_labor_insurance(estimated_pay, cfg["labor_insurance"])
+    net_pay = max(0, estimated_pay - labor_ins["employee_fee"])
 
     lines: list[str] = [
         f"=== 💰 {year} 年 {month:02d} 月 工時與預估薪資結算 ===",
@@ -704,14 +776,24 @@ def evaluate_monthly_payroll(
         f"  總計工時：{total_hours:g} 小時"
         + (f"（一般 {regular_hours:g}h ＋ 加班 {overtime_hours:g}h）" if overtime_hours > 0 else ""),
         f"  時薪設定：{currency}{hourly_rate:g}／小時",
-        f"  💵 預估薪資：{currency}{estimated_pay:,}",
+        f"  💵 預估應領（扣保前）：{currency}{estimated_pay:,}",
     ]
 
     if overtime_hours > 0:
         lines.append(
-            f"     （一般薪資 {currency}{round(regular_pay):,} ＋ "
-            f"加班費 {currency}{round(ot1_pay + ot2_pay):,}）"
+            f"     （一般薪資 {currency}{_round_half_up(regular_pay):,} ＋ "
+            f"加班費 {currency}{_round_half_up(ot1_pay + ot2_pay):,}）"
         )
+
+    if labor_ins["enabled"] and estimated_pay > 0:
+        tier_mode = "固定申報級距" if labor_ins["fixed"] else "部分工時對應級距"
+        lines.append(
+            f"  🛡️ 勞保自付試算：-{currency}{labor_ins['employee_fee']:,}"
+            f"（{tier_mode} {currency}{labor_ins['insured_salary']:,}｜普通 11.5%＋就保 1% × 自付 20%）"
+        )
+        if not cfg.get("health_insurance_enabled", False):
+            lines.append("     （健保已自行加保，不重複試算扣除）")
+        lines.append(f"  ✅ 預估實領金額：{currency}{net_pay:,}")
 
     if details:
         lines.append("")
@@ -727,7 +809,7 @@ def evaluate_monthly_payroll(
         lines.append("  （本月尚無班表紀錄，請確認 data/schedules/ 是否已匯入本月 .ics）")
 
     lines.append("")
-    lines.append("※ 預估薪資僅供參考，實際金額以雇主薪資單與勞健保扣繳為準。")
+    lines.append("※ 預估薪資與勞保自付額僅供參考，實際金額以雇主薪資單與實際申報級距為準。")
 
     return {
         "year": year,
@@ -740,6 +822,8 @@ def evaluate_monthly_payroll(
         "hourly_rate": hourly_rate,
         "currency": currency,
         "estimated_pay": estimated_pay,
+        "labor_insurance": labor_ins,
+        "net_pay": net_pay,
         "details": details,
         "text": "\n".join(lines),
     }

@@ -140,6 +140,7 @@ class TestDailyBrief(unittest.TestCase):
 
     def test_monthly_payroll_sample_and_overtime(self):
         # Sample Dec 2026: 4.5 + 4.0 + 5.0 + 4.5 = 18.0 hrs * 196 = 3528
+        # Labor insurance (<= 11,100 part-time tier): round(11100*0.115*0.2)=255 + round(11100*0.01*0.2)=22 = 277
         res = daily_brief.evaluate_monthly_payroll(
             2026,
             12,
@@ -151,6 +152,18 @@ class TestDailyBrief(unittest.TestCase):
         self.assertEqual(res["total_hours"], 18.0)
         self.assertEqual(res["overtime_hours"], 0.0)
         self.assertEqual(res["estimated_pay"], 3528)
+        self.assertEqual(res["labor_insurance"]["insured_salary"], 11100)
+        self.assertEqual(res["labor_insurance"]["employee_fee"], 277)
+        self.assertEqual(res["net_pay"], 3528 - 277)
+
+        # Tier boundary test: 11,564 -> 12,540 tier -> 288 + 25 = 313
+        li_12540 = daily_brief.calculate_labor_insurance(11564, daily_brief.load_payroll_config()["labor_insurance"])
+        self.assertEqual(li_12540["insured_salary"], 12540)
+        self.assertEqual(li_12540["employee_fee"], 313)
+
+        # Zero gross pay -> 0 labor insurance
+        li_zero = daily_brief.calculate_labor_insurance(0, daily_brief.load_payroll_config()["labor_insurance"])
+        self.assertEqual(li_zero["employee_fee"], 0)
 
         # Overtime test: 11-hour single day @ NT$200/hr -> 8*200 + 2*200*1.34 + 1*200*1.67 = 2470
         with tempfile.TemporaryDirectory() as tmp:

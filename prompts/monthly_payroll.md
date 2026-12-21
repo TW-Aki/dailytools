@@ -21,7 +21,7 @@ python3 scripts/daily_brief.py payroll --only-month-end
 - 若輸出為本月工時與預估薪資結算報表：請繼續步驟 3。
 
 ### 步驟 3：整理並推播到 Discord
-保留腳本產出的精準數據（出勤天數、總工時、一般／加班工時、時薪設定、預估薪資與逐日出勤明細，切勿自行改算數字），可補充一行簡短的本月辛苦總結。
+保留腳本產出的精準數據（出勤天數、總工時、一般／加班工時、時薪設定、預估應領、2026 勞保自付試算、預估實領金額與逐日出勤明細，切勿自行改算數字），可補充一行簡短的本月辛苦總結。
 將完整繁體中文報表寫入 `_payroll_msg.txt`（UTF-8），並執行：
 python3 scripts/notify_discord.py --file _payroll_msg.txt
 
