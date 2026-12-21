@@ -96,13 +96,13 @@ git remote add origin https://github.com/<你的帳號>/<你的私人Repo名稱>
 git push -u origin main
 ```
 
-### Step 2：在 Antigravity Web 建立 Remote Project
-1. 使用瀏覽器開啟 [antigravity.google.com](https://antigravity.google.com) 並登入具備支援方案的 Google 帳號。
-2. 建立新的 **Remote Project**，在 **Add Resource** 選擇 **GitHub**，授權並連結步驟 1 的私人 Repo。
-3. 在該 Remote Project 的環境設定中，新增環境變數（或 Network Secret）：
-   - Key：`DISCORD_WEBHOOK_URL`
-   - Value：你的 Discord 頻道 Webhook URL
-4. 確認已安裝並登入官方 **Gmail** 外掛（登入個人 Gmail 即可，因為學校信箱已設定自動轉寄）。
+### Step 2：設定 Discord 推播（直連 ＋ GitHub Actions 中繼雙保險）
+1. **在 Antigravity Web 建立 Remote Project**：開啟 [antigravity.google.com](https://antigravity.google.com)，建立 **Remote Project** 並透過 **Add Resource → GitHub** 連結本 Repo。
+2. **設定環境變數**：在 Antigravity Web 的 **Environments → Environment variables** 新增 `DISCORD_WEBHOOK_URL`（填入 Discord Webhook URL），並啟用與登入官方 **Gmail** 外掛。
+3. **設定 GitHub Actions 中繼 Secret（防沙盒擋 DNS）**：
+   - 到 GitHub Repo 的 **Settings → Secrets and variables → Actions → New repository secret** 新增 `DISCORD_WEBHOOK_URL`（填入同一組 Webhook URL）。
+   - 當雲端沙盒偶爾阻擋 `discord.com` DNS 時，`notify_discord.py --fallback-relay` 會自動將訊息寫入 `outbox/` 並 push，由 [.github/workflows/discord_relay.yml](.github/workflows/discord_relay.yml) 在數秒內代推至 Discord。
+   - ⚠️ **隱私提醒**：若透過 GitHub Actions 中繼推送含真實 Gmail 摘要的訊息，**請務必先將 Repo 切換為 Private（私人）**，避免郵件內容公開在 commit 紀錄中。
 
 ### Step 3：建立三個 Cloud Automations
 1. 在該 Remote Project 中切到 **Automations** 分頁（或在對話輸入 `/automation`）。

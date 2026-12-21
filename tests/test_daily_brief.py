@@ -125,6 +125,28 @@ class TestDailyBrief(unittest.TestCase):
                 "https://discord.com/api/webhooks/DUMMY_ID/DUMMY_TOKEN",
             )
 
+    def test_github_relay_queue_files_without_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dir = notify_discord.OUTBOX_DIR
+            orig_msg = notify_discord.OUTBOX_MSG_FILE
+            orig_meta = notify_discord.OUTBOX_META_FILE
+            try:
+                outbox = Path(tmp) / "outbox"
+                notify_discord.OUTBOX_DIR = outbox
+                notify_discord.OUTBOX_MSG_FILE = outbox / "discord_message.txt"
+                notify_discord.OUTBOX_META_FILE = outbox / "relay_meta.json"
+
+                ok = notify_discord.queue_github_relay("測試中繼訊息", source_label="unit-test", push=False)
+                self.assertTrue(ok)
+                self.assertEqual(notify_discord.OUTBOX_MSG_FILE.read_text(encoding="utf-8").strip(), "測試中繼訊息")
+                meta = json.loads(notify_discord.OUTBOX_META_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(meta["source"], "unit-test")
+                self.assertEqual(meta["length"], len("測試中繼訊息"))
+            finally:
+                notify_discord.OUTBOX_DIR = orig_dir
+                notify_discord.OUTBOX_MSG_FILE = orig_msg
+                notify_discord.OUTBOX_META_FILE = orig_meta
+
     def test_is_last_day_of_month_across_calendar_cases(self):
         # 31-day month
         self.assertFalse(daily_brief.is_last_day_of_month(datetime.date(2026, 12, 30)))

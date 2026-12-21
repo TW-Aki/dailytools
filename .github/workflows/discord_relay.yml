@@ -1,0 +1,50 @@
+name: Discord Notification Relay
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "outbox/discord_message.txt"
+      - "outbox/relay_meta.json"
+  workflow_dispatch:
+    inputs:
+      test_message:
+        description: "選填：手動測試推播內容（留空則發送 outbox/discord_message.txt）"
+        required: false
+        default: ""
+
+concurrency:
+  group: discord-notification-relay
+  cancel-in-progress: false
+
+jobs:
+  send-discord:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Push notification to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MANUAL_TEST_MSG: ${{ github.event.inputs.test_message }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::error::Missing GitHub Actions secret DISCORD_WEBHOOK_URL. Please add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          if [ -n "$MANUAL_TEST_MSG" ]; then
+            python3 scripts/notify_discord.py "$MANUAL_TEST_MSG"
+          elif [ -s "outbox/discord_message.txt" ]; then
+            python3 scripts/notify_discord.py --file outbox/discord_message.txt
+          else
+            echo "outbox/discord_message.txt 不存在或為空，略過推播。"
+          fi

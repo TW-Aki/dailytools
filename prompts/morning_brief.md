@@ -56,8 +56,8 @@ python3 scripts/daily_brief.py --mode morning
 7. 📋 代辦事項（逾期與即將到期優先，附剩餘天數）
 
 將完整訊息寫入 `_daily_msg.txt`（UTF-8），並執行：
-python3 scripts/notify_discord.py --file _daily_msg.txt
-（注意：此指令需連線 `discord.com`；若在終端機沙盒中遇到網路或 DNS 解析錯誤如 `Temporary failure in name resolution`，請改在沙盒外 outside sandbox 重新執行此推播指令。）
+python3 scripts/notify_discord.py --file _daily_msg.txt --fallback-relay
+（此指令會先嘗試直連 Discord；若雲端沙盒限制對外連線或 DNS，將自動寫入 `outbox/` 並 push 觸發 GitHub Actions 中繼推播至 Discord。）
 
 ### 步驟 5：對話輸出
 在本次對話回覆中同步顯示完全相同的晨間總報內容。

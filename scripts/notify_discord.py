@@ -17,6 +17,7 @@ Webhook URL 讀取順序：
 """
 
 import argparse
+import datetime
 import json
 import os
 import shutil
@@ -30,6 +31,10 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT_DIR / ".env"
 LEGACY_WEBHOOK_FILE = ROOT_DIR / "discord_webhook.txt"
+OUTBOX_DIR = ROOT_DIR / "outbox"
+OUTBOX_MSG_FILE = OUTBOX_DIR / "discord_message.txt"
+OUTBOX_META_FILE = OUTBOX_DIR / "relay_meta.json"
+TAIPEI_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 MAX_LEN = 1900  # Discord 單則訊息上限 2000 字元，留安全緩衝
 MAX_RETRIES = 2
@@ -216,6 +221,70 @@ def send(text: str, webhook_url: str | None = None, dry_run: bool = False) -> bo
     return ok
 
 
+def queue_github_relay(text: str, source_label: str = "cli", push: bool = True) -> bool:
+    """將訊息寫入 outbox/ 並 push 到 GitHub，交由 GitHub Actions 代推 Discord。"""
+    cleaned = text.strip()
+    if not cleaned:
+        print("略過中繼：訊息內容為空。", file=sys.stderr)
+        return False
+
+    OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+    OUTBOX_MSG_FILE.write_text(cleaned + "\n", encoding="utf-8")
+
+    now_str = datetime.datetime.now(TAIPEI_TZ).isoformat(timespec="seconds")
+    meta = {
+        "queued_at": now_str,
+        "source": source_label,
+        "length": len(cleaned),
+    }
+    OUTBOX_META_FILE.write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    if not push:
+        print(f"已寫入中繼佇列：{OUTBOX_MSG_FILE}（未執行 git push）。")
+        return True
+
+    def _run_git(git_args: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *git_args],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    if not _run_git(["config", "user.name"]).stdout.strip():
+        _run_git(["config", "user.name", "Antigravity Relay Bot"])
+    if not _run_git(["config", "user.email"]).stdout.strip():
+        _run_git(["config", "user.email", "antigravity-relay@users.noreply.github.com"])
+
+    add_res = _run_git(["add", "outbox/discord_message.txt", "outbox/relay_meta.json"])
+    if add_res.returncode != 0:
+        print(f"GitHub Relay git add 失敗：{add_res.stderr.strip()}", file=sys.stderr)
+        return False
+
+    commit_msg = f"chore(relay): queue Discord notification ({now_str})"
+    commit_res = _run_git(["commit", "-m", commit_msg])
+    if commit_res.returncode != 0:
+        print(f"GitHub Relay git commit 失敗：{commit_res.stderr.strip()}", file=sys.stderr)
+        return False
+
+    push_res = _run_git(["push", "origin", "HEAD:main"])
+    if push_res.returncode != 0:
+        _run_git(["pull", "--rebase", "origin", "main"])
+        push_res = _run_git(["push", "origin", "HEAD:main"])
+        if push_res.returncode != 0:
+            print(f"GitHub Relay git push 失敗：{push_res.stderr.strip()}", file=sys.stderr)
+            return False
+
+    print("已改透過 GitHub Actions 中繼排隊推播（outbox/discord_message.txt 已推送至 main）。")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -223,24 +292,50 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    parser = argparse.ArgumentParser(description="透過 Discord Webhook 推播訊息")
+    parser = argparse.ArgumentParser(description="透過 Discord Webhook 推播訊息（支援 GitHub Actions 中繼）")
     parser.add_argument("--webhook", help="覆寫 Webhook URL")
     parser.add_argument("--file", help="從指定文字檔（UTF-8）讀取訊息")
     parser.add_argument("--dry-run", action="store_true", help="只預覽分段結果，不實際送出")
+    parser.add_argument(
+        "--fallback-relay",
+        action="store_true",
+        help="若直連 Discord 失敗（如雲端沙盒擋 DNS），自動改由 GitHub Actions 中繼推播",
+    )
+    parser.add_argument(
+        "--relay-only",
+        action="store_true",
+        help="直接改用 GitHub Actions 中繼推播（寫入 outbox/ 並 push）",
+    )
     parser.add_argument("message", nargs="*", help="直接傳入訊息文字（未指定時讀取 stdin）")
     args = parser.parse_args(argv)
 
     if args.file:
         text = Path(args.file).read_text(encoding="utf-8")
+        source_label = Path(args.file).name
     elif args.message:
         text = " ".join(args.message)
+        source_label = "cli-arg"
     elif not sys.stdin.isatty():
         text = sys.stdin.read()
+        source_label = "stdin"
     else:
         parser.print_help()
         return 1
 
-    return 0 if send(text, webhook_url=args.webhook, dry_run=args.dry_run) else 1
+    if args.dry_run:
+        return 0 if send(text, webhook_url=args.webhook, dry_run=True) else 1
+
+    if args.relay_only:
+        return 0 if queue_github_relay(text, source_label=source_label) else 1
+
+    if send(text, webhook_url=args.webhook, dry_run=False):
+        return 0
+
+    if args.fallback_relay:
+        print("直連 Discord 失敗，自動切換至 GitHub Actions Relay 中繼推播...", file=sys.stderr)
+        return 0 if queue_github_relay(text, source_label=source_label) else 1
+
+    return 1
 
 
 if __name__ == "__main__":
