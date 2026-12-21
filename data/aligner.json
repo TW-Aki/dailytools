@@ -1,0 +1,10 @@
+{
+  "start_date": "2026-11-12",
+  "first_set": 29,
+  "last_set": 33,
+  "days_per_set": 10,
+  "change_hour": 21,
+  "next_visit_datetime": "2026-12-31 17:00",
+  "clinic_name": "微笑牙醫診所",
+  "visit_items": "帶目前牙套、上一套、牙套盒、健保卡"
+}

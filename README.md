@@ -1,0 +1,146 @@
+# 雲端個人 AI 每日助理（Antigravity Cloud Automations 專題）
+
+將原本只能在本機電腦執行的三個零散 AI 自動化腳本（早報、晚報、Gmail 摘要），重構為**跨平台、零第三方依賴、可於雲端全自動排程執行**的個人 AI 助理系統。即使電腦關機、休眠或未開瀏覽器，仍能於台灣時間每日 **08:00** 與 **17:00** 自動推播整合簡報至 Discord。
+
+---
+
+## 專題重構前後比較
+
+| 比較項目 | 原本架構（本機 WorkBuddy） | 優化後架構（Antigravity Cloud Automations） |
+|---|---|---|
+| **執行環境** | 本機 Windows 電腦（關機即停止） | Google Antigravity Web 雲端沙盒（免開電腦） |
+| **排程數量** | 3 個拆分腳本（受工具限制無法合併） | 合併為 2 個整合排程（08:00 晨間總報／17:00 傍晚提醒） |
+| **確定性邏輯** | 吃藥天數交給 LLM 計算、牙套寫死在程式內 | 全部收斂至 `scripts/daily_brief.py` 與 `data/aligner.json`，零算錯風險 |
+| **時區安全性** | 依賴本機系統日期 `date.today()` | 強制鎖定 `UTC+8 (Asia/Taipei)`，避免雲端 UTC 容器日期錯位 |
+| **套件相依性** | 需安裝 `icalendar`、寫死本機 Python 路徑 | 純 Python 標準函式庫實作 ICS 解析，雲端容器開箱即用 |
+| **憑證與資安** | 本機明文檔案與私密憑證解密腳本 | `.gitignore` 隔離金鑰，改用雲端 Secrets 與官方 Gmail OAuth 外掛 |
+
+---
+
+## 系統架構圖
+
+```mermaid
+flowchart TD
+    subgraph Cloud["Google Antigravity Web（免開電腦雲端執行）"]
+        Cron1["排程 1：08:00 晨間總報\nCRON_TZ=Asia/Taipei 0 8 * * *"]
+        Cron2["排程 2：17:00 傍晚提醒\nCRON_TZ=Asia/Taipei 0 17 * * *"]
+        Agent["Remote AI Agent\n（語意篩選、新聞整理、郵件分類、排版）"]
+    end
+
+    subgraph Repo["GitHub Private Repo（本專案）"]
+        Script["scripts/daily_brief.py\n（純 Python、鎖定 UTC+8）"]
+        Notify["scripts/notify_discord.py\n（自動分段與重試）"]
+        Data["data/\ntodos.md · meds.md · aligner.json · schedules/*.ics"]
+    end
+
+    subgraph External["外部服務與資料來源"]
+        News["Web Search\n（台灣：中央社/公視｜國際：Reuters/AP/BBC）"]
+        Gmail["Gmail Plugin\n（個人信箱＋自動轉寄學校信箱）"]
+        Secrets["Cloud Secrets\nDISCORD_WEBHOOK_URL"]
+        Discord["Discord 通知頻道"]
+    end
+
+    Cron1 --> Agent
+    Cron2 --> Agent
+    Agent --> Script
+    Script --> Data
+    Agent --> News
+    Agent --> Gmail
+    Agent --> Notify
+    Secrets --> Notify
+    Notify --> Discord
+```
+
+---
+
+## 專案目錄結構
+
+```text
+.
+├── .gitignore                  # 排除所有敏感憑證、.env 與暫存檔
+├── .env.example                # 環境變數範本（DISCORD_WEBHOOK_URL）
+├── README.md                   # 專題說明、系統架構與部署手冊
+├── data/                       # 個人資料層（與程式邏輯分離）
+│   ├── todos.md                # 代辦事項清單
+│   ├── meds.md                 # A 酸用藥設定與紀錄
+│   ├── aligner.json            # 牙套療程參數設定檔
+│   └── schedules/              # 打工班表 .ics 檔案目錄
+│       └── Work_Schedule_*.ics
+├── scripts/                    # 確定性核心程式（純 Python 標準函式庫）
+│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦與日常管理 CLI
+│   └── notify_discord.py       # Discord Webhook 推播（環境變數、分段、重試）
+├── prompts/                    # Antigravity Cloud Automations 專用 Prompt
+│   ├── morning_brief.md        # 08:00 晨間總報 Prompt
+│   └── evening_reminder.md     # 17:00 傍晚提醒 Prompt
+└── tests/
+    └── test_daily_brief.py     # 單元測試（時區、吃藥、牙套、班表、代辦、分段）
+```
+
+---
+
+## 雲端部署步驟（Antigravity Web）
+
+### Step 1：將本專案推上 GitHub Repo
+> ⚠️ **隱私與資安提醒**：本公開展示倉庫內的 `data/` 均為**去識別化範例資料**，且 `.gitignore` 已預設排除 `.env`、`discord_webhook.txt`、`token.json` 等敏感金鑰。實際個人日常使用時，建議改為 **Private（私人）** Repository 再替換為真實個人班表與清單。
+
+```powershell
+git init
+git add .
+git commit -m "feat: cloud-ready Antigravity personal daily assistant"
+git branch -M main
+git remote add origin https://github.com/<你的帳號>/<你的私人Repo名稱>.git
+git push -u origin main
+```
+
+### Step 2：在 Antigravity Web 建立 Remote Project
+1. 使用瀏覽器開啟 [antigravity.google.com](https://antigravity.google.com) 並登入具備支援方案的 Google 帳號。
+2. 建立新的 **Remote Project**，在 **Add Resource** 選擇 **GitHub**，授權並連結步驟 1 的私人 Repo。
+3. 在該 Remote Project 的環境設定中，新增環境變數（或 Network Secret）：
+   - Key：`DISCORD_WEBHOOK_URL`
+   - Value：你的 Discord 頻道 Webhook URL
+4. 確認已安裝並登入官方 **Gmail** 外掛（登入個人 Gmail 即可，因為學校信箱已設定自動轉寄）。
+
+### Step 3：建立兩個 Cloud Automations
+1. 在該 Remote Project 中切到 **Automations** 分頁（或在對話輸入 `/automation`）。
+2. 建立第一個排程 **`Morning Daily Brief (08:00)`**：
+   - 排程：`CRON_TZ=Asia/Taipei 0 8 * * *`（每天 08:00 台灣時間）
+   - Prompt：複製貼上 [prompts/morning_brief.md](prompts/morning_brief.md) 內的 Prompt 區塊
+   - 試跑一次確認 Discord 收到推播後，將開關切為 **Enabled**。
+3. 建立第二個排程 **`Evening Daily Reminder (17:00)`**：
+   - 排程：`CRON_TZ=Asia/Taipei 0 17 * * *`（每天 17:00 台灣時間）
+   - Prompt：複製貼上 [prompts/evening_reminder.md](prompts/evening_reminder.md) 內的 Prompt 區塊
+   - 試跑一次確認正常後，切為 **Enabled**。
+
+---
+
+## 日常免開電腦管理方式（手機／網頁即可操作）
+
+平常隨時可用手機或瀏覽器開啟 Antigravity Web 進入這個 Remote Project，直接用自然語言請 Agent 更新並推送到 GitHub：
+- **新增代辦**：「幫我新增代辦：12/28 交期末專題報告，並 push 到 GitHub」
+  （Agent 會執行 `python3 scripts/daily_brief.py add "交期末專題報告" 2026-12-28` 並推送）
+- **完成代辦**：「第 12 項代辦完成了，幫我打勾並 push」
+  （Agent 會執行 `python3 scripts/daily_brief.py done 12` 並推送）
+- **回報已吃藥**：「我今天吃 A 酸了，更新 meds.md 並 push」
+  （Agent 會執行 `python3 scripts/daily_brief.py med-taken` 並推送）
+- **更新班表**：直接把新班表圖片或 `.ics` 上傳到對話，請 Agent 產出新 `.ics` 放進 `data/schedules/` 並 push。
+
+---
+
+## 本機測試指令（也適合期末 Demo 使用）
+
+```powershell
+# 預覽 08:00 晨間模式輸出
+python scripts/daily_brief.py --mode morning
+
+# 預覽 17:00 傍晚模式輸出
+python scripts/daily_brief.py --mode evening
+
+# 模擬特定日期 Demo（例如測試換牙套日、吃藥日、上班日）
+python scripts/daily_brief.py --mode evening --date 2026-11-21
+
+# 測試 Discord 分段邏輯（不實際推播）
+python scripts/daily_brief.py --mode morning | python scripts/notify_discord.py --dry-run
+
+# 執行完整單元測試
+python -m unittest discover -s tests -v
+```

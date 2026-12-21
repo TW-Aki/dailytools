@@ -1,0 +1,29 @@
+# Secrets & local credentials (NEVER commit to GitHub!)
+.env
+.env.*
+!.env.example
+discord_webhook.txt
+discord_bot_token.txt
+token.json
+client_secret_*.json
+*.key
+
+# Temporary runtime output files
+_daily_msg.txt
+_evening_msg.txt
+email_summary.txt
+_tmp_*
+*.log
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
