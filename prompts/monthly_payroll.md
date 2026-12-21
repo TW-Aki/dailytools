@@ -24,6 +24,7 @@ python3 scripts/daily_brief.py payroll --only-month-end
 保留腳本產出的精準數據（出勤天數、總工時、一般／國定假日雙倍薪／加班工時、時薪設定、預估應領、2026 勞保自付試算、預估實領金額與逐日出勤明細，切勿自行改算數字），可補充一行簡短的本月辛苦總結。
 將完整繁體中文報表寫入 `_payroll_msg.txt`（UTF-8），並執行：
 python3 scripts/notify_discord.py --file _payroll_msg.txt
+（注意：此指令需連線 `discord.com`；若在終端機沙盒中遇到網路或 DNS 解析錯誤如 `Temporary failure in name resolution`，請改在沙盒外 outside sandbox 重新執行此推播指令。）
 
 ### 步驟 4：對話輸出
 在本次對話回覆中同步顯示完全相同的月底結算內容。

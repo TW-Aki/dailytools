@@ -42,6 +42,7 @@ python3 scripts/daily_brief.py --mode evening
 
 將完整訊息寫入 `_evening_msg.txt`（UTF-8），並執行：
 python3 scripts/notify_discord.py --file _evening_msg.txt
+（注意：此指令需連線 `discord.com`；若在終端機沙盒中遇到網路或 DNS 解析錯誤如 `Temporary failure in name resolution`，請改在沙盒外 outside sandbox 重新執行此推播指令。）
 
 ### 步驟 4：對話輸出
 在本次對話回覆中同步顯示完全相同的傍晚提醒內容。
