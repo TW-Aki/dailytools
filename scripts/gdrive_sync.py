@@ -275,27 +275,41 @@ def main(argv: list[str] | None = None) -> int:
     default_folder = os.environ.get("GDRIVE_DATA_FOLDER", "").strip() or DEFAULT_FOLDER_NAME
     default_local = os.environ.get("DAILY_DATA_DIR", "").strip() or str(DEFAULT_LOCAL_DIR)
 
-    parser = argparse.ArgumentParser(description="同步私人個人資料與紀錄檔至 Google Drive")
-    parser.add_argument("--folder", default=default_folder, help=f"Google Drive 資料夾名稱（預設 {DEFAULT_FOLDER_NAME}）")
-    parser.add_argument("--local-dir", default=default_local, help="本機暫存目錄（預設 .private_data/）")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--folder",
+        default=argparse.SUPPRESS,
+        help=f"Google Drive 資料夾名稱（預設 {DEFAULT_FOLDER_NAME}）",
+    )
+    common.add_argument(
+        "--local-dir",
+        default=argparse.SUPPRESS,
+        help="本機暫存目錄（預設 .private_data/）",
+    )
+
+    parser = argparse.ArgumentParser(
+        description="同步私人個人資料與紀錄檔至 Google Drive",
+        parents=[common],
+    )
+    parser.set_defaults(folder=default_folder, local_dir=default_local)
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_pull = sub.add_parser("pull", help="從 Google Drive 下載私人資料到本機暫存目錄")
+    p_pull = sub.add_parser("pull", parents=[common], help="從 Google Drive 下載私人資料到本機暫存目錄")
     p_pull.add_argument(
         "--fallback-demo",
         action="store_true",
         help="若尚未建立雲端資料夾或無 gdrive CLI，自動退回使用 data/ 範例資料",
     )
 
-    p_push = sub.add_parser("push", help="將本機暫存目錄的資料或紀錄檔同步回 Google Drive")
+    p_push = sub.add_parser("push", parents=[common], help="將本機暫存目錄的資料或紀錄檔同步回 Google Drive")
     p_push.add_argument(
         "--only",
         action="append",
         help="僅上傳指定相對路徑（可重複指定，例如 --only logs/2026-12.md）",
     )
 
-    sub.add_parser("status", help="檢視 Google Drive 私人資料夾內的檔案清單")
+    sub.add_parser("status", parents=[common], help="檢視 Google Drive 私人資料夾內的檔案清單")
 
     args = parser.parse_args(argv)
     local_dir = Path(args.local_dir).expanduser().resolve()
