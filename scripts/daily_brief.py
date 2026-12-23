@@ -13,11 +13,13 @@
 常用指令：
   python scripts/daily_brief.py --mode morning             # 08:00 晨間總報區塊
   python scripts/daily_brief.py --mode evening             # 17:00 傍晚提醒區塊（吃藥置頂、3天內急迫代辦）
+  python scripts/daily_brief.py --data-dir .private_data --mode morning
   python scripts/daily_brief.py --mode morning --date 2026-12-22
   python scripts/daily_brief.py --mode morning --json      # 以 JSON 格式輸出（供測試或擴充）
   python scripts/daily_brief.py payroll                    # 結算本月工時與預估薪資
   python scripts/daily_brief.py payroll --month 2026-12    # 結算指定月份（Demo 測試用）
   python scripts/daily_brief.py payroll --only-month-end   # 僅於當月最後一天輸出（供 28-31 日排程使用）
+  python scripts/daily_brief.py log --tag morning --file _daily_msg.txt  # 寫入當月執行紀錄檔 logs/YYYY-MM.md
   python scripts/daily_brief.py list                       # 列出全部代辦事項
   python scripts/daily_brief.py add "交期末報告" 2026-12-28 # 新增代辦事項
   python scripts/daily_brief.py done 12                    # 標記第 12 項代辦完成
@@ -64,6 +66,33 @@ ITEM_RE = re.compile(r"^\s*-\s*\[([ xX])\]\s*(.*)$")
 
 def today_taipei() -> datetime.date:
     return datetime.datetime.now(TAIPEI_TZ).date()
+
+
+def now_taipei() -> datetime.datetime:
+    return datetime.datetime.now(TAIPEI_TZ)
+
+
+def resolve_data_dir(cli_data_dir: str | None = None) -> Path:
+    """解析資料目錄優先順序：--data-dir > 環境變數 DAILY_DATA_DIR > 預設 data/。"""
+    if cli_data_dir:
+        return Path(cli_data_dir).expanduser().resolve()
+    env_dir = os.environ.get("DAILY_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return DATA_DIR
+
+
+def data_paths(base_dir: Path | None = None) -> dict[str, Path]:
+    root = base_dir or DATA_DIR
+    return {
+        "root": root,
+        "todos": root / "todos.md",
+        "meds": root / "meds.md",
+        "aligner": root / "aligner.json",
+        "payroll": root / "payroll.json",
+        "schedules": root / "schedules",
+        "logs": root / "logs",
+    }
 
 
 def parse_date_arg(date_str: str | None) -> datetime.date:
@@ -326,7 +355,7 @@ def load_aligner_config(aligner_file: Path = ALIGNER_FILE) -> dict:
     }
     if not aligner_file.exists():
         return default_cfg
-    loaded = json.loads(aligner_file.read_text(encoding="utf-8"))
+    loaded = json.loads(aligner_file.read_text(encoding="utf-8-sig"))
     default_cfg.update(loaded)
     return default_cfg
 
@@ -637,7 +666,7 @@ def load_payroll_config(payroll_file: Path = PAYROLL_FILE) -> dict:
     }
     if not payroll_file.exists():
         return default_cfg
-    loaded = json.loads(payroll_file.read_text(encoding="utf-8"))
+    loaded = json.loads(payroll_file.read_text(encoding="utf-8-sig"))
     li_default = dict(default_cfg["labor_insurance"])
     if isinstance(loaded.get("labor_insurance"), dict):
         li_default.update(loaded["labor_insurance"])
@@ -854,14 +883,48 @@ def evaluate_monthly_payroll(
 
 
 # ---------------------------------------------------------------------------
+# 6. 執行紀錄檔模組（<data-dir>/logs/YYYY-MM.md）
+# ---------------------------------------------------------------------------
+def append_run_log(
+    content: str,
+    tag: str = "daily",
+    data_dir: Path = DATA_DIR,
+    timestamp: datetime.datetime | None = None,
+) -> Path:
+    """將本次執行結果附加寫入當月紀錄檔 <data_dir>/logs/YYYY-MM.md。"""
+    ts = timestamp or now_taipei()
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_file = logs_dir / f"{ts.strftime('%Y-%m')}.md"
+
+    if not log_file.exists():
+        header = f"# 每日助理執行紀錄（{ts.year} 年 {ts.month:02d} 月）\n\n"
+    else:
+        header = ""
+
+    wd = WEEKDAY_CN[ts.weekday()]
+    entry = (
+        f"## {ts.strftime('%Y/%m/%d')}（{wd}）{ts.strftime('%H:%M')}｜{tag}\n\n"
+        f"{content.strip()}\n\n---\n\n"
+    )
+    with open(log_file, "a", encoding="utf-8") as f:
+        if header:
+            f.write(header)
+        f.write(entry)
+    return log_file
+
+
+# ---------------------------------------------------------------------------
 # 輸出組合
 # ---------------------------------------------------------------------------
 def build_report(
     mode: str = "morning",
     today: datetime.date | None = None,
     alert_days: int | None = None,
+    data_dir: Path | None = None,
 ) -> dict:
     day = today or today_taipei()
+    paths = data_paths(data_dir)
     is_evening = mode == "evening"
     effective_days = (
         alert_days
@@ -869,10 +932,15 @@ def build_report(
         else (DEFAULT_EVENING_ALERT_DAYS if is_evening else DEFAULT_MORNING_ALERT_DAYS)
     )
 
-    meds = evaluate_meds(day)
-    work = evaluate_work(day)
-    aligner = evaluate_aligner(day)
-    todos = evaluate_todos(day, alert_days=effective_days, compact_evening=is_evening)
+    meds = evaluate_meds(day, meds_file=paths["meds"])
+    work = evaluate_work(day, schedules_dir=paths["schedules"])
+    aligner = evaluate_aligner(day, aligner_file=paths["aligner"])
+    todos = evaluate_todos(
+        day,
+        alert_days=effective_days,
+        todo_file=paths["todos"],
+        compact_evening=is_evening,
+    )
 
     header = (
         f'=== 傍晚提醒  {day.strftime("%Y/%m/%d")}({WEEKDAY_CN[day.weekday()]}) ==='
@@ -923,6 +991,10 @@ def main(argv: list[str] | None = None) -> int:
         default="morning",
         help="輸出模式：morning（08:00 晨間）或 evening（17:00 傍晚）",
     )
+    parser.add_argument(
+        "--data-dir",
+        help="指定私人資料目錄路徑（亦可用環境變數 DAILY_DATA_DIR，預設 data/）",
+    )
     parser.add_argument("--date", help="指定測試日期（YYYY-MM-DD），預設台灣今日")
     parser.add_argument("--days", type=int, help="覆寫提前提醒天數")
     parser.add_argument("--json", action="store_true", help="改以 JSON 格式輸出")
@@ -949,11 +1021,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_pay.add_argument("--json", dest="pay_json", action="store_true", help="改以 JSON 格式輸出")
 
+    p_log = sub.add_parser("log", help="將執行結果附加寫入當月紀錄檔 logs/YYYY-MM.md")
+    p_log.add_argument("--tag", default="daily", help="紀錄標籤（如 morning / evening / payroll）")
+    p_log.add_argument("--file", dest="log_file", help="從指定文字檔讀取內容")
+    p_log.add_argument("--text", dest="log_text", help="直接傳入紀錄文字")
+    p_log.add_argument("--date", dest="log_date", help="指定紀錄日期（YYYY-MM-DD），預設台灣今日")
+
     args = parser.parse_args(argv)
     day = parse_date_arg(args.date)
+    active_data_dir = resolve_data_dir(args.data_dir)
+    paths = data_paths(active_data_dir)
 
     if args.command == "list":
-        items = parse_todos(day)
+        items = parse_todos(day, todo_file=paths["todos"])
         if not items:
             print("清單是空的。")
             return 0
@@ -964,16 +1044,35 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "add":
-        print(add_todo_item(args.text, args.due))
+        print(add_todo_item(args.text, args.due, todo_file=paths["todos"]))
         return 0
 
     if args.command == "done":
-        print(mark_todo_done(args.index))
+        print(mark_todo_done(args.index, todo_file=paths["todos"]))
         return 0
 
     if args.command == "med-taken":
         target = parse_date_arg(args.med_date)
-        print(record_med_taken(target))
+        print(record_med_taken(target, meds_file=paths["meds"]))
+        return 0
+
+    if args.command == "log":
+        if args.log_file:
+            log_content = Path(args.log_file).read_text(encoding="utf-8")
+        elif args.log_text:
+            log_content = args.log_text
+        elif not sys.stdin.isatty():
+            log_content = sys.stdin.read()
+        else:
+            print("請提供 --file、--text 或透過 stdin 傳入紀錄內容。", file=sys.stderr)
+            return 1
+        ts = now_taipei()
+        if args.log_date:
+            d_override = parse_date_arg(args.log_date)
+            ts = ts.replace(year=d_override.year, month=d_override.month, day=d_override.day)
+        written = append_run_log(log_content, tag=args.tag, data_dir=active_data_dir, timestamp=ts)
+        rel = written.relative_to(active_data_dir).as_posix()
+        print(f"已寫入執行紀錄：{rel}")
         return 0
 
     if args.command == "payroll":
@@ -992,14 +1091,24 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         year, month = parse_year_month(args.month, pay_day)
-        result = evaluate_monthly_payroll(year, month)
+        result = evaluate_monthly_payroll(
+            year,
+            month,
+            schedules_dir=paths["schedules"],
+            payroll_file=paths["payroll"],
+        )
         if args.pay_json or args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             print(result["text"])
         return 0
 
-    report = build_report(mode=args.mode, today=day, alert_days=args.days)
+    report = build_report(
+        mode=args.mode,
+        today=day,
+        alert_days=args.days,
+        data_dir=active_data_dir,
+    )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

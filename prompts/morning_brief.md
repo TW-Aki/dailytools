@@ -2,8 +2,8 @@
 
 - **建議名稱**：`Morning Daily Brief (08:00)`
 - **排程設定**：`CRON_TZ=Asia/Taipei 0 8 * * *`（每天台灣時間早上 08:00）
-- **必要連線**：Gmail 外掛（個人 Gmail，含已轉寄的學校信箱）
-- **必要環境變數 / Secret**：`DISCORD_WEBHOOK_URL`
+- **必要連線**：Gmail 外掛（個人 Gmail，含已轉寄的學校信箱）、Google Drive 外掛（私人資料夾 `DailyTools_Private`）
+- **必要環境變數 / Secret**：`DISCORD_WEBHOOK_URL`（選填 `GDRIVE_DATA_FOLDER` 覆寫雲端資料夾名稱）
 
 ---
 
@@ -12,10 +12,11 @@
 ```text
 執行今日（台灣時間 Asia/Taipei）早上 08:00 的「晨間總報」，整合新聞、重要郵件、班表、用藥、牙套與代辦，發送到 Discord 並在對話中同步顯示。
 
-### 步驟 1：取得確定性日常資料（班表、吃藥、牙套、代辦）
-在專案根目錄執行：
-python3 scripts/daily_brief.py --mode morning
-完整保留輸出的「🏪 今日班表」、「💊 用藥提醒」、「🦷 牙套」與「📋 代辦事項」內容與天數計算（切勿自行重新估算日期或刪除牙套區塊）。
+### 步驟 1：從私人 Google Drive 同步資料並取得確定性日常資料
+在專案根目錄依序執行（個人資料僅存於私人 Google Drive，不寫入 GitHub）：
+python3 scripts/gdrive_sync.py pull --local-dir .private_data --fallback-demo
+python3 scripts/daily_brief.py --data-dir .private_data --mode morning
+完整保留輸出的「🏪 今日班表」、「💊 用藥提醒」、「🦷 牙套」與「📋 代辦事項」內容與天數計算（切勿自行重算日期或刪除牙套區塊）。
 
 ### 步驟 2：搜尋最近 24 小時重點新聞（共 5 則：台灣 2 則 + 國際 3 則）
 使用網路搜尋查詢最近 24 小時內最具代表性的新聞，嚴格從以下 **5 家公信力最高的新聞媒體**中各挑選 1 則重點新聞（不重複報導同一事件）：
@@ -59,6 +60,11 @@ python3 scripts/daily_brief.py --mode morning
 python3 scripts/notify_discord.py --file _daily_msg.txt --fallback-relay
 （此指令會先嘗試直連 Discord；若雲端沙盒限制對外連線或 DNS，將自動寫入 `outbox/` 並 push 觸發 GitHub Actions 中繼推播至 Discord。）
 
-### 步驟 5：對話輸出
+### 步驟 5：寫入私人執行紀錄檔並同步回 Google Drive
+將本次總報附加寫入當月私人紀錄檔，再只上傳該紀錄檔回 Google Drive（絕不 commit 到 GitHub）：
+python3 scripts/daily_brief.py --data-dir .private_data log --tag morning --file _daily_msg.txt
+python3 scripts/gdrive_sync.py push --local-dir .private_data --only logs/$(python3 -c "import datetime; print(datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y-%m'))").md
+
+### 步驟 6：對話輸出
 在本次對話回覆中同步顯示完全相同的晨間總報內容。
 ```

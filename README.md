@@ -70,8 +70,9 @@ flowchart TD
 │   └── schedules/              # 打工班表 .ics 檔案目錄
 │       └── Work_Schedule_*.ics
 ├── scripts/                    # 確定性核心程式（純 Python 標準函式庫）
-│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦、月底薪資結算與 CLI
-│   └── notify_discord.py       # Discord Webhook 推播（環境變數、分段、重試）
+│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦、月底薪資結算、紀錄檔與 CLI
+│   ├── gdrive_sync.py          # 私人 Google Drive 資料層與執行紀錄檔同步工具（零個資上 GitHub）
+│   └── notify_discord.py       # Discord Webhook 推播（環境變數、分段、重試、GitHub Actions 中繼）
 ├── prompts/                    # Antigravity Cloud Automations 專用 Prompt
 │   ├── morning_brief.md        # 08:00 晨間總報 Prompt
 │   ├── evening_reminder.md     # 17:00 傍晚提醒 Prompt
@@ -118,6 +119,29 @@ git push -u origin main
    - 排程：`CRON_TZ=Asia/Taipei 0 21 28-31 * *`（每月 28–31 日 21:00 觸發，透過 `--only-month-end` 精準只在當月最後一天送出，兼容大小月與閏年 2/29）
    - Prompt：複製貼上 [prompts/monthly_payroll.md](prompts/monthly_payroll.md) 內的 Prompt 區塊
    - 試跑確認後切為 **Enabled**。
+
+---
+
+## 隱私保護架構：私人 Google Drive 資料層（個人資料零上傳 GitHub）
+
+本專案採 **Code vs. Data Separation（程式碼與資料分離）** 設計：
+- **GitHub 公開倉庫**：僅存放通用程式碼與去識別化範例（`data/`）。
+- **個人 Google Drive（預設資料夾 `DailyTools_Private/`）**：存放個人真實的 `todos.md`、`meds.md`、`aligner.json`、`payroll.json`、`schedules/*.ics`，以及每次雲端自動執行的紀錄檔 `logs/YYYY-MM.md`。
+- 本機暫存目錄 `.private_data/` 已加入 `.gitignore`，絕對不會被 commit 進 GitHub。
+
+```powershell
+# 1. 將本機 .private_data/ 初始資料上傳至個人 Google Drive（自動建立 DailyTools_Private）
+python scripts/gdrive_sync.py push
+
+# 2. 檢視 Google Drive 私人資料夾內容
+python scripts/gdrive_sync.py status
+
+# 3. 雲端排程執行流程：拉取私人資料 → 運算 → 寫入當月紀錄檔 → 回傳紀錄檔
+python scripts/gdrive_sync.py pull --local-dir .private_data --fallback-demo
+python scripts/daily_brief.py --data-dir .private_data --mode morning
+python scripts/daily_brief.py --data-dir .private_data log --tag morning --file _daily_msg.txt
+python scripts/gdrive_sync.py push --local-dir .private_data --only logs/2026-12.md
+```
 
 ---
 

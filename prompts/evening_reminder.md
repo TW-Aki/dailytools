@@ -2,8 +2,8 @@
 
 - **建議名稱**：`Evening Daily Reminder (17:00)`
 - **排程設定**：`CRON_TZ=Asia/Taipei 0 17 * * *`（每天台灣時間下午 17:00）
-- **必要連線**：Gmail 外掛（個人 Gmail，含已轉寄的學校信箱）
-- **必要環境變數 / Secret**：`DISCORD_WEBHOOK_URL`
+- **必要連線**：Gmail 外掛（個人 Gmail，含已轉寄的學校信箱）、Google Drive 外掛（私人資料夾 `DailyTools_Private`）
+- **必要環境變數 / Secret**：`DISCORD_WEBHOOK_URL`（選填 `GDRIVE_DATA_FOLDER` 覆寫雲端資料夾名稱）
 
 ---
 
@@ -12,9 +12,10 @@
 ```text
 執行今日（台灣時間 Asia/Taipei）下午 17:00 的「傍晚提醒」，聚焦吃藥、今晚牙套換套、班表、當日新增重要郵件與急迫代辦，發送到 Discord 並在對話中同步顯示。不要重複早上的新聞。
 
-### 步驟 1：取得確定性日常資料（吃藥置頂、班表、牙套、急迫代辦）
-在專案根目錄執行：
-python3 scripts/daily_brief.py --mode evening
+### 步驟 1：從私人 Google Drive 同步資料並取得確定性日常資料
+在專案根目錄依序執行（個人資料僅存於私人 Google Drive，不寫入 GitHub）：
+python3 scripts/gdrive_sync.py pull --local-dir .private_data --fallback-demo
+python3 scripts/daily_brief.py --data-dir .private_data --mode evening
 完整保留輸出的所有資訊，特別是：
 - 吃藥判斷（「💊 今天要吃 A酸（17:00）」或「今天不用吃 A酸，下次 MM/DD」）
 - 「🦷 牙套」區塊（目前第幾套、第幾天、下次換套日期與剩餘天數；換套當天會顯示「今晚 21:00 換第 N 套」，務必保留不可刪除）
@@ -44,6 +45,11 @@ python3 scripts/daily_brief.py --mode evening
 python3 scripts/notify_discord.py --file _evening_msg.txt --fallback-relay
 （此指令會先嘗試直連 Discord；若雲端沙盒限制對外連線或 DNS，將自動寫入 `outbox/` 並 push 觸發 GitHub Actions 中繼推播至 Discord。）
 
-### 步驟 4：對話輸出
+### 步驟 4：寫入私人執行紀錄檔並同步回 Google Drive
+將本次傍晚提醒附加寫入當月私人紀錄檔並同步回 Google Drive（絕不 commit 到 GitHub）：
+python3 scripts/daily_brief.py --data-dir .private_data log --tag evening --file _evening_msg.txt
+python3 scripts/gdrive_sync.py push --local-dir .private_data --only logs/$(python3 -c "import datetime; print(datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).strftime('%Y-%m'))").md
+
+### 步驟 5：對話輸出
 在本次對話回覆中同步顯示完全相同的傍晚提醒內容。
 ```

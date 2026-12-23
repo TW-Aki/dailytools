@@ -10,6 +10,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
 import daily_brief  # noqa: E402
+import gdrive_sync  # noqa: E402
 import notify_discord  # noqa: E402
 
 
@@ -146,6 +147,41 @@ class TestDailyBrief(unittest.TestCase):
                 notify_discord.OUTBOX_DIR = orig_dir
                 notify_discord.OUTBOX_MSG_FILE = orig_msg
                 notify_discord.OUTBOX_META_FILE = orig_meta
+
+    def test_custom_data_dir_and_run_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            priv = Path(tmp) / "priv"
+            (priv / "schedules").mkdir(parents=True)
+            (priv / "todos.md").write_text("- [ ] 2026-12-25 私人測試代辦\n", encoding="utf-8")
+            (priv / "meds.md").write_text(
+                "- 頻率：**每 2 天一次**\n- 起始日（基準）：**2026-12-23**\n",
+                encoding="utf-8",
+            )
+            (priv / "aligner.json").write_bytes(
+                "\ufeff{\"start_date\":\"2026-11-12\",\"first_set\":29,\"last_set\":33,"
+                "\"days_per_set\":10,\"change_hour\":21,\"next_visit_datetime\":\"2026-12-31 17:00\","
+                "\"clinic_name\":\"私人診所\",\"visit_items\":\"牙套盒\"}".encode("utf-8")
+            )
+
+            report = daily_brief.build_report(
+                mode="morning",
+                today=datetime.date(2026, 12, 23),
+                data_dir=priv,
+            )
+            self.assertIn("私人測試代辦", report["text"])
+            self.assertIn("私人診所", report["text"])
+            self.assertTrue(report["meds"]["is_med_day"])
+
+            log_ts = datetime.datetime(2026, 12, 23, 8, 0, tzinfo=daily_brief.TAIPEI_TZ)
+            log_path = daily_brief.append_run_log("測試推播內容", tag="morning", data_dir=priv, timestamp=log_ts)
+            self.assertEqual(log_path.name, "2026-12.md")
+            log_text = log_path.read_text(encoding="utf-8")
+            self.assertIn("2026/12/23（三）08:00｜morning", log_text)
+            self.assertIn("測試推播內容", log_text)
+
+            targets = dict(gdrive_sync._collect_local_targets(priv))
+            self.assertIn("todos.md", targets)
+            self.assertIn("logs/2026-12.md", targets)
 
     def test_is_last_day_of_month_across_calendar_cases(self):
         # 31-day month
