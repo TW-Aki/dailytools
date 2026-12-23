@@ -3,12 +3,13 @@
 """
 雲端個人每日助理核心腳本（零第三方依賴、鎖定台灣時區 UTC+8）
 
-整合五項確定性模組：
+整合六項確定性模組（可透過 profile.json 自由開關）：
   1. 用藥判斷（data/meds.md）
   2. 打工班表（data/schedules/Work_Schedule_*.ics）
   3. 牙套進度（data/aligner.json）
-  4. 代辦事項（data/todos.md）
-  5. 月底工時與預估薪資結算（data/payroll.json + Work_Schedule_*.ics）
+  4. 通用週期習慣提醒（data/habits.json）
+  5. 代辦事項（data/todos.md）
+  6. 月底工時與預估薪資結算（data/payroll.json + Work_Schedule_*.ics）
 
 常用指令：
   python scripts/daily_brief.py --mode morning             # 08:00 晨間總報區塊
@@ -47,6 +48,8 @@ TODO_FILE = DATA_DIR / "todos.md"
 MEDS_FILE = DATA_DIR / "meds.md"
 ALIGNER_FILE = DATA_DIR / "aligner.json"
 PAYROLL_FILE = DATA_DIR / "payroll.json"
+PROFILE_FILE = DATA_DIR / "profile.json"
+HABITS_FILE = DATA_DIR / "habits.json"
 
 DEFAULT_MORNING_ALERT_DAYS = 14
 DEFAULT_EVENING_ALERT_DAYS = 3
@@ -86,13 +89,48 @@ def data_paths(base_dir: Path | None = None) -> dict[str, Path]:
     root = base_dir or DATA_DIR
     return {
         "root": root,
+        "profile": root / "profile.json",
         "todos": root / "todos.md",
         "meds": root / "meds.md",
         "aligner": root / "aligner.json",
+        "habits": root / "habits.json",
         "payroll": root / "payroll.json",
         "schedules": root / "schedules",
         "logs": root / "logs",
     }
+
+
+def load_profile_config(profile_file: Path = PROFILE_FILE) -> dict:
+    """讀取模組開關與時區設定；若 profile.json 不存在則預設全開（向下相容）。"""
+    default_cfg = {
+        "display_name": "每日個人 AI 助理",
+        "timezone_offset_hours": 8,
+        "timezone_name": "Asia/Taipei",
+        "morning_alert_days": DEFAULT_MORNING_ALERT_DAYS,
+        "evening_alert_days": DEFAULT_EVENING_ALERT_DAYS,
+        "modules": {
+            "work_schedule": True,
+            "payroll": True,
+            "meds": True,
+            "aligner": True,
+            "habits": True,
+            "todos": True,
+        },
+    }
+    if not profile_file.exists():
+        return default_cfg
+    loaded = json.loads(profile_file.read_text(encoding="utf-8-sig"))
+    mods = dict(default_cfg["modules"])
+    if isinstance(loaded.get("modules"), dict):
+        mods.update({k: bool(v) for k, v in loaded["modules"].items()})
+    default_cfg.update(loaded)
+    default_cfg["modules"] = mods
+    return default_cfg
+
+
+def profile_tz(profile: dict) -> datetime.timezone:
+    offset = float(profile.get("timezone_offset_hours", 8))
+    return datetime.timezone(datetime.timedelta(hours=offset))
 
 
 def parse_date_arg(date_str: str | None) -> datetime.date:
@@ -426,6 +464,71 @@ def evaluate_aligner(today: datetime.date, aligner_file: Path = ALIGNER_FILE) ->
         "change_tonight": change_tonight,
         "next_change_date": change_date.isoformat(),
         "days_left": days_left,
+        "lines": lines,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 3.5 通用週期習慣提醒模組（data/habits.json）
+# ---------------------------------------------------------------------------
+def evaluate_habits(today: datetime.date, habits_file: Path = HABITS_FILE) -> dict:
+    """依 habits.json 計算自訂週期性提醒（每 N 天一次，例如換濾網／隱眼／維他命）。"""
+    if not habits_file.exists():
+        return {"count": 0, "due_today": 0, "items": [], "lines": []}
+
+    raw_items = json.loads(habits_file.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw_items, list) or not raw_items:
+        return {"count": 0, "due_today": 0, "items": [], "lines": []}
+
+    lines: list[str] = []
+    parsed_items: list[dict] = []
+    due_today = 0
+
+    for entry in raw_items:
+        if not isinstance(entry, dict) or not entry.get("name") or not entry.get("start_date"):
+            continue
+        name = str(entry["name"]).strip()
+        icon = str(entry.get("icon") or "🔁").strip()
+        start = datetime.date.fromisoformat(str(entry["start_date"]).strip())
+        interval = max(1, int(entry.get("interval_days", 1)))
+        remind_time = str(entry.get("remind_time") or "").strip()
+        note = str(entry.get("note") or "").strip()
+
+        delta = (today - start).days
+        if delta < 0:
+            days_left = abs(delta)
+            next_date = start
+            is_due = False
+        else:
+            rem = delta % interval
+            is_due = rem == 0
+            days_left = 0 if is_due else (interval - rem)
+            next_date = today + datetime.timedelta(days=days_left)
+
+        time_tag = f"（{remind_time}）" if remind_time else ""
+        note_tag = f" — {note}" if note else ""
+
+        if is_due:
+            due_today += 1
+            lines.append(f"  {icon} 🔔 今天要：{name}{time_tag}{note_tag}")
+        else:
+            lines.append(
+                f"  {icon} {name}：下次 {fmt_date_cn(next_date)}（剩 {days_left} 天）"
+            )
+
+        parsed_items.append(
+            {
+                "name": name,
+                "is_due": is_due,
+                "days_left": days_left,
+                "next_date": next_date.isoformat(),
+            }
+        )
+
+    return {
+        "count": len(parsed_items),
+        "due_today": due_today,
+        "items": parsed_items,
         "lines": lines,
     }
 
@@ -923,23 +1026,32 @@ def build_report(
     alert_days: int | None = None,
     data_dir: Path | None = None,
 ) -> dict:
-    day = today or today_taipei()
     paths = data_paths(data_dir)
+    profile = load_profile_config(paths["profile"])
+    mods = profile["modules"]
+    tz = profile_tz(profile)
+    day = today or datetime.datetime.now(tz).date()
     is_evening = mode == "evening"
-    effective_days = (
-        alert_days
-        if alert_days is not None
-        else (DEFAULT_EVENING_ALERT_DAYS if is_evening else DEFAULT_MORNING_ALERT_DAYS)
+    default_days = (
+        int(profile.get("evening_alert_days", DEFAULT_EVENING_ALERT_DAYS))
+        if is_evening
+        else int(profile.get("morning_alert_days", DEFAULT_MORNING_ALERT_DAYS))
     )
+    effective_days = alert_days if alert_days is not None else default_days
 
-    meds = evaluate_meds(day, meds_file=paths["meds"])
-    work = evaluate_work(day, schedules_dir=paths["schedules"])
-    aligner = evaluate_aligner(day, aligner_file=paths["aligner"])
-    todos = evaluate_todos(
-        day,
-        alert_days=effective_days,
-        todo_file=paths["todos"],
-        compact_evening=is_evening,
+    meds = evaluate_meds(day, meds_file=paths["meds"]) if mods.get("meds", True) else None
+    work = evaluate_work(day, schedules_dir=paths["schedules"]) if mods.get("work_schedule", True) else None
+    aligner = evaluate_aligner(day, aligner_file=paths["aligner"]) if mods.get("aligner", True) else None
+    habits = evaluate_habits(day, habits_file=paths["habits"]) if mods.get("habits", True) else None
+    todos = (
+        evaluate_todos(
+            day,
+            alert_days=effective_days,
+            todo_file=paths["todos"],
+            compact_evening=is_evening,
+        )
+        if mods.get("todos", True)
+        else None
     )
 
     header = (
@@ -950,25 +1062,37 @@ def build_report(
 
     sections: list[str] = [header]
     if is_evening:
-        # 傍晚提醒：吃藥最前面顯眼 → 班表 → 牙套 → 代辦（逾期與 3 天內優先）
-        sections.append("\n💊 用藥提醒\n  " + meds["summary"])
-        sections.append("\n🏪 今日班表\n" + "\n".join(work["lines"]))
-        sections.append("\n🦷 牙套\n" + "\n".join(aligner["lines"]))
-        sections.append("\n📋 代辦事項\n" + "\n".join(todos["lines"]))
+        if meds is not None:
+            sections.append("\n💊 用藥提醒\n  " + meds["summary"])
+        if work is not None:
+            sections.append("\n🏪 今日班表\n" + "\n".join(work["lines"]))
+        if aligner is not None:
+            sections.append("\n🦷 牙套\n" + "\n".join(aligner["lines"]))
+        if habits is not None and habits["lines"]:
+            sections.append("\n🔁 週期習慣\n" + "\n".join(habits["lines"]))
+        if todos is not None:
+            sections.append("\n📋 代辦事項\n" + "\n".join(todos["lines"]))
     else:
-        # 晨間模式：班表 → 用藥 → 牙套 → 代辦（新聞與郵件由 AI 補在最上方）
-        sections.append("\n🏪 今日班表\n" + "\n".join(work["lines"]))
-        sections.append("\n💊 用藥提醒\n  " + meds["summary"])
-        sections.append("\n🦷 牙套\n" + "\n".join(aligner["lines"]))
-        sections.append("\n📋 代辦事項\n" + "\n".join(todos["lines"]))
+        if work is not None:
+            sections.append("\n🏪 今日班表\n" + "\n".join(work["lines"]))
+        if meds is not None:
+            sections.append("\n💊 用藥提醒\n  " + meds["summary"])
+        if aligner is not None:
+            sections.append("\n🦷 牙套\n" + "\n".join(aligner["lines"]))
+        if habits is not None and habits["lines"]:
+            sections.append("\n🔁 週期習慣\n" + "\n".join(habits["lines"]))
+        if todos is not None:
+            sections.append("\n📋 代辦事項\n" + "\n".join(todos["lines"]))
 
     return {
         "date": day.isoformat(),
         "weekday": WEEKDAY_CN[day.weekday()],
         "mode": mode,
+        "profile": profile,
         "meds": meds,
         "work": work,
         "aligner": aligner,
+        "habits": habits,
         "todos": todos,
         "text": "\n".join(sections),
     }

@@ -1,0 +1,26 @@
+{
+  "display_name": "每日個人 AI 助理",
+  "timezone_offset_hours": 8,
+  "timezone_name": "Asia/Taipei",
+  "morning_alert_days": 14,
+  "evening_alert_days": 3,
+  "modules": {
+    "work_schedule": true,
+    "payroll": true,
+    "meds": true,
+    "aligner": true,
+    "habits": true,
+    "todos": true
+  },
+  "news": {
+    "enabled": true,
+    "local_count": 2,
+    "intl_count": 3,
+    "local_sources": ["中央社（CNA）", "公視新聞網（PTS）"],
+    "intl_sources": ["路透社（Reuters）", "美聯社（AP News）", "BBC News"]
+  },
+  "gmail": {
+    "enabled": true,
+    "categories": ["課業相關", "學校公告", "打工／工作", "帳單／繳費"]
+  }
+}

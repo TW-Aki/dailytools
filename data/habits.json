@@ -1,0 +1,10 @@
+[
+  {
+    "name": "更換隱形眼鏡（雙週拋範例）",
+    "icon": "👁️",
+    "start_date": "2026-12-09",
+    "interval_days": 14,
+    "remind_time": "21:00",
+    "note": "睡前更換新的一副（不需要可在 profile.json 關閉 habits 或刪除此項）"
+  }
+]

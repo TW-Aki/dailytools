@@ -1,6 +1,26 @@
-# 雲端個人 AI 每日助理（Antigravity Cloud Automations 專題）
+# DailyTools｜可自行部署的雲端個人 AI 每日助理模板
 
-將原本只能在本機電腦執行的三個零散 AI 自動化腳本（早報、晚報、Gmail 摘要），重構為**跨平台、零第三方依賴、可於雲端全自動排程執行**的個人 AI 助理系統，並新增**每月月底工時與預估薪資自動結算**功能。即使電腦關機、休眠或未開瀏覽器，仍能於台灣時間每日 **08:00**、**17:00** 與**每月月底 21:00** 自動推播整合簡報至 Discord。
+一套**跨平台、零第三方依賴、模組可自由開關**的雲端個人 AI 每日助理開源模板。任何人都可以透過 GitHub **Use this template / Fork** 一鍵建立自己的版本，免開電腦於每日 **08:00**、**17:00** 與**每月月底 21:00** 自動推播簡報至 Discord，並將**個人真實資料與每月執行紀錄檔完全隔離在私人的 Google Drive**（0% 個資上傳 GitHub）。
+
+---
+
+## 5 分鐘自行部署（任何人都能直接拿來用）
+
+1. **建立自己的專案**：在 GitHub 點右上角 **Use this template**（或 **Fork**）建立屬於你的倉庫。
+2. **執行 30 秒初始化精靈**（互動勾選要開哪些模組，輸出到 `.private_data/`，已被 `.gitignore` 隔離）：
+   ```powershell
+   python scripts/setup.py
+   ```
+   *(可自由開關 `todos`、`work_schedule`、`payroll`、`meds`、`aligner`、`habits`，以及自訂時區與時薪！)*
+3. **上傳私人資料到自己的 Google Drive**（不進 GitHub）：
+   ```powershell
+   python scripts/gdrive_sync.py push
+   ```
+4. **設定 Discord Webhook 與雲端排程**：
+   - 在 GitHub Repo 的 **Settings → Secrets and variables → Actions** 新增 `DISCORD_WEBHOOK_URL`（供 `.github/workflows/discord_relay.yml` 中繼推播）。
+   - 到 [antigravity.google.com](https://antigravity.google.com) 建立 Remote Project 連結你的倉庫、登入 **Gmail** 與 **Google Drive** 外掛，貼上 `prompts/` 內三份排程即可免開電腦運作！
+
+> 💡 **給專案擁有者的建議**：到 GitHub Repo 的 **Settings → General** 勾選 **Template repository**，其他使用者就能直接一鍵產生全新乾淨的倉庫。
 
 ---
 
@@ -62,17 +82,20 @@ flowchart TD
 ├── .gitignore                  # 排除所有敏感憑證、.env 與暫存檔
 ├── .env.example                # 環境變數範本（DISCORD_WEBHOOK_URL）
 ├── README.md                   # 專題說明、系統架構與部署手冊
-├── data/                       # 個人資料層（與程式邏輯分離）
-│   ├── todos.md                # 代辦事項清單
-│   ├── meds.md                 # A 酸用藥設定與紀錄
-│   ├── aligner.json            # 牙套療程參數設定檔
-│   ├── payroll.json            # 時薪、2026 國定假日雙倍薪、加班倍率與勞保部分工時級距設定檔
-│   └── schedules/              # 打工班表 .ics 檔案目錄
-│       └── Work_Schedule_*.ics
+├── data/                       # 公開範例資料層（個人真實資料改放私人 Google Drive）
+│   ├── profile.json            # 模組開關（Feature Flags）與時區設定檔
+│   ├── todos.md                # 代辦事項清單範例
+│   ├── meds.md                 # 週期用藥設定範例
+│   ├── aligner.json            # 牙套療程參數設定範例
+│   ├── habits.json             # 通用週期習慣提醒範例（如換濾網／隱眼）
+│   ├── payroll.json            # 時薪、2026 國定假日雙倍薪、加班倍率與勞保級距設定檔
+│   └── schedules/              # 打工班表 .ics 範例目錄
+│       └── Work_Schedule_sample.ics
 ├── scripts/                    # 確定性核心程式（純 Python 標準函式庫）
-│   ├── daily_brief.py          # 整合用藥、班表、牙套、代辦、月底薪資結算、紀錄檔與 CLI
+│   ├── setup.py                # 新用戶 30 秒互動式初始化精靈（輸出至 .private_data/）
+│   ├── daily_brief.py          # 整合模組開關、用藥、班表、牙套、習慣、代辦、薪資與紀錄檔
 │   ├── gdrive_sync.py          # 私人 Google Drive 資料層與執行紀錄檔同步工具（零個資上 GitHub）
-│   └── notify_discord.py       # Discord Webhook 推播（環境變數、分段、重試、GitHub Actions 中繼）
+│   └── notify_discord.py       # Discord Webhook 推播（直連 ＋ curl ＋ gh workflow run 中繼）
 ├── prompts/                    # Antigravity Cloud Automations 專用 Prompt
 │   ├── morning_brief.md        # 08:00 晨間總報 Prompt
 │   ├── evening_reminder.md     # 17:00 傍晚提醒 Prompt

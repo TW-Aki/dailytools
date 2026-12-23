@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT_DIR / "scripts"))
 import daily_brief  # noqa: E402
 import gdrive_sync  # noqa: E402
 import notify_discord  # noqa: E402
+import setup as setup_wizard  # noqa: E402
 
 
 class TestDailyBrief(unittest.TestCase):
@@ -182,6 +183,39 @@ class TestDailyBrief(unittest.TestCase):
             targets = dict(gdrive_sync._collect_local_targets(priv))
             self.assertIn("todos.md", targets)
             self.assertIn("logs/2026-12.md", targets)
+
+    def test_profile_module_flags_habits_and_setup_wizard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "new_user"
+            setup_wizard.create_user_workspace(
+                out_dir,
+                display_name="一般用戶測試",
+                enable_work=False,
+                enable_payroll=False,
+                enable_meds=False,
+                enable_aligner=False,
+                enable_habits=True,
+                enable_todos=True,
+                today=datetime.date(2026, 12, 23),
+            )
+
+            report = daily_brief.build_report(
+                mode="morning",
+                today=datetime.date(2026, 12, 23),
+                data_dir=out_dir,
+            )
+            # 關閉的模組不該出現在輸出裡
+            self.assertIsNone(report["work"])
+            self.assertIsNone(report["meds"])
+            self.assertIsNone(report["aligner"])
+            self.assertNotIn("🏪 今日班表", report["text"])
+            self.assertNotIn("🦷 牙套", report["text"])
+            self.assertNotIn("💊 用藥提醒", report["text"])
+            # 開啟的模組（週期習慣＋代辦）應正常顯示且當天觸發習慣提醒
+            self.assertIn("🔁 週期習慣", report["text"])
+            self.assertIn("今天要：更換濾網／隱形眼鏡", report["text"])
+            self.assertIn("📋 代辦事項", report["text"])
+            self.assertIn("測試你的第一筆代辦事項", report["text"])
 
     def test_is_last_day_of_month_across_calendar_cases(self):
         # 31-day month
